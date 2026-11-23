@@ -78,15 +78,13 @@ jobs:
             # extension when extension trust is disabled in the runner.
             python3 components/espressif__esp_board_manager/gen_bmgr_config_codes.py \
               -b tbao_s31_board -c ./boards --project-dir "$PWD"
-          fi
+            idf.py --preview set-target "$IDF_TARGET"
 
-          idf.py --preview set-target "$IDF_TARGET"
-          grep -q '^CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y$' sdkconfig || {
-            echo 'CI configuration did not disable default-warning errors' >&2
-            grep -E '^CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=' sdkconfig || true
-            exit 1
-          }
-          if [[ -f partitions.csv ]]; then
+            grep -q '^CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y$' sdkconfig || {
+              echo 'CI configuration did not disable default-warning errors' >&2
+              grep -E '^CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=' sdkconfig || true
+              exit 1
+            }
             grep -q '^CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y$' sdkconfig || {
               echo 'CI configuration did not select 16 MB flash' >&2
               grep -E 'CONFIG_ESPTOOLPY_FLASHSIZE(_16MB)?=' sdkconfig || true
@@ -97,5 +95,7 @@ jobs:
               grep -E 'CONFIG_ESP_WIFI_(RX_BA_WIN|STATIC_RX_BUFFER_NUM|DYNAMIC_RX_BUFFER_NUM)=' sdkconfig || true
               exit 1
             }
+          else
+            idf.py --preview set-target "$IDF_TARGET"
           fi
           idf.py build
