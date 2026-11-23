@@ -111,6 +111,8 @@ CONFIG_ESP_PHY_DISABLE_PLL_TRACK=y
 # These entries are copied from ESP-HI (ESP32C3) to reduce memory usage
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+# Keep the AMPDU receive window within both dynamic and static RX limits.
+CONFIG_ESP_WIFI_RX_BA_WIN=2
 # Each static TX buffer costs ~1.6 KiB of internal SRAM and is allocated for the
 # whole lifetime of the Wi-Fi driver. The default of 16 buffers reserves ~25 KiB
 # of the small internal heap even while idle. Data frames are also carried by
