@@ -77,8 +77,8 @@ static const language_entry_t s_common_text[] = {
     {"无活动", "No activity"}, {"轻微", "Low"}, {"活跃", "Active"},
     {"运动", "Motion"}, {"位置", "Position"}, {"朝向", "Heading"},
     {"电机", "Motor"}, {"执行器故障，已锁定；重启后检查接线", "Actuator fault locked; check wiring after restart"},
-    {"关闭", "Off"}, {"等待", "Waiting"}, {"第一次呼叫：你好小智", "First call: Hello Xiaozhi"},
-    {"第二次：你好小智，讲个笑话", "Second: Hello Xiaozhi, tell me a joke"},
+    {"关闭", "Off"}, {"等待", "Waiting"}, {"第一次呼叫：你好小智", "First call: nihao Xiaozhi"},
+    {"第二次：你好小智，讲个笑话", "Second: nihao Xiaozhi, tell me a joke"},
     {"仅唤醒小智", "Wake Xiaozhi only"}, {"就可以开始正常对话啦", "Then start a normal conversation"},
     {"运动:%d%%", "Motion: %d%%"}, {"播放结束", "Playback finished"},
     {"屏幕亮度", "Screen brightness"}, {"界面提示音", "Interface sounds"},
@@ -168,8 +168,11 @@ esp_err_t app_language_init(void)
     return ESP_OK;
 }
 
-app_language_t app_language_get(void) { return s_language; }
-bool app_language_is_english(void) { return s_language == APP_LANGUAGE_EN_US; }
+app_language_t app_language_get(void)
+{
+    return __atomic_load_n(&s_language, __ATOMIC_ACQUIRE);
+}
+bool app_language_is_english(void) { return app_language_get() == APP_LANGUAGE_EN_US; }
 
 esp_err_t app_language_set(app_language_t language)
 {
@@ -187,7 +190,7 @@ esp_err_t app_language_set(app_language_t language)
     }
     nvs_close(handle);
     if (ret == ESP_OK) {
-        s_language = language;
+        __atomic_store_n(&s_language, language, __ATOMIC_RELEASE);
     }
     return ret;
 }

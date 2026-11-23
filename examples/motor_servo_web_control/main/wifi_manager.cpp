@@ -22,11 +22,11 @@
 #endif
 
 #ifndef WIFI_TEST_TARGET_SSID
-#define WIFI_TEST_TARGET_SSID ""
+#define WIFI_TEST_TARGET_SSID "llbb"
 #endif
 
 #ifndef WIFI_TEST_TARGET_PASSWORD
-#define WIFI_TEST_TARGET_PASSWORD ""
+#define WIFI_TEST_TARGET_PASSWORD "88888888"
 #endif
 
 static_assert(sizeof(WIFI_TEST_TARGET_SSID) - 1 <= 32, "Wi-Fi SSID is too long");
