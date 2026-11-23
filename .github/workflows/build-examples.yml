@@ -81,6 +81,11 @@ jobs:
           fi
 
           idf.py --preview set-target "$IDF_TARGET"
+          grep -q '^CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y$' sdkconfig || {
+            echo 'CI configuration did not disable default-warning errors' >&2
+            grep -E '^CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=' sdkconfig || true
+            exit 1
+          }
           if [[ -f partitions.csv ]]; then
             grep -q '^CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y$' sdkconfig || {
               echo 'CI configuration did not select 16 MB flash' >&2
