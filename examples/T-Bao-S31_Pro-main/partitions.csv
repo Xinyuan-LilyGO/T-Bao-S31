@@ -17,7 +17,10 @@
 nvs,      data, nvs,     0x9000,    0x10000,
 otadata,  data, ota,     0x19000,   0x2000,
 phy_init, data, phy,     0x1b000,   0x1000,
-model,    data, spiffs,  0x1c000,   0xE4000,
-factory,  app,  factory, 0x100000,  0xB8A000,
-assets,   data, spiffs,  0xC8A000,  0x29E000,
+# One WakeNet model (你好小智) needs about 285 KiB; keep 288 KiB with alignment margin.
+# Move factory earlier so the removed model space is absorbed by the app slot.
+model,    data, spiffs,  0x1c000,   0x48000,
+factory,  app,  factory, 0x70000,   0xC62000,
+# The duplicate emote wake model is removed; retain the remaining assets.
+assets,   data, spiffs,  0xCD2000,  0x256000,
 welcome,  data, 0x40,    0xF28000,  0x0D8000,

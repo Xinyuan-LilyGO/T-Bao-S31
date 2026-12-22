@@ -18,7 +18,9 @@
 #include "esp_log.h"
 #include "esp_check.h"
 #include "esp_event.h"
+#include "esp_wifi.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #include "esp_timer.h"
 
 #include "audio_processor.h"
@@ -45,9 +47,13 @@
 #include "motion_behavior.h"
 #include "motion_mcp.h"
 #include "motion_manager.h"
+#include "motion_serial_debug.h"
 #include "motion_web_server.h"
 #include "app_settings.h"
 #include "app_language.h"
+#include "app_pairing_code.h"
+#include "app_memory.h"
+#include "app_glass_ble.h"
 
 #include "app_chat_history.h"
 #include "app_sfx.h"
@@ -168,7 +174,7 @@ static int current_red = 0;          // 0..255
 static int current_green = 0;        // 0..255
 static int current_blue = 0;         // 0..255
 static app_settings_t s_settings = {
-    .xiaozhi_enabled = true,
+    .xiaozhi_enabled = false,
     .volume = 80,
     .brightness = 80,
 };
@@ -187,7 +193,6 @@ typedef struct {
     bool feeder_running;
     audio_feeder_config_t feeder_config;
     bool dsp_inited;
-    bool music_player_inited;
 } xiaozhi_audio_runtime_t;
 
 typedef struct {
@@ -206,6 +211,12 @@ typedef struct {
 static esp_xiaozhi_chat_app_t *s_xiaozhi_chat_app = NULL;
 static esp_board_manager_adapter_info_t s_bsp_info = {0};
 static xiaozhi_audio_runtime_t s_audio_runtime = {0};
+/* The speaker path is shared by Xiaozhi TTS and the music page. Keep the
+ * hardware available across an AI toggle, while allowing the music decoder
+ * task itself to be destroyed when the music page exits. */
+static bool s_music_output_ready = false;
+static bool s_audio_manager_ready = false;
+static volatile bool s_music_release_pending = false;
 /* AFE element used to gate PCM output while the server TTS is playing. The
  * AFE feed/fetch and WakeNet/VAD stay active; only the recorder feed stops. */
 static esp_gmf_element_handle_t s_afe_element = NULL;
@@ -363,6 +374,10 @@ static volatile bool s_runtime_requested = true;
 static volatile esp_xiaozhi_chat_app_state_t s_runtime_state =
     ESP_XIAOZHI_CHAT_APP_STATE_DISABLED;
 static volatile esp_err_t s_runtime_last_error = ESP_OK;
+/* 记录本次会话采用的语言，供后台合并连续的语言切换请求。 */
+static app_language_t s_runtime_language = APP_LANGUAGE_ZH_CN;
+/* 累积同一段 TTS 的字幕，以兼容提示语和六位数字分句到达。 */
+static EXT_RAM_BSS_ATTR char s_pairing_announcement[256];
 
 /* The MCP tool callback runs in the small (4 KB) websocket_task stack. The
  * camera capture + TLS-explain path overflows that stack (Guru Meditation /
@@ -386,7 +401,12 @@ static esp_err_t esp_xiaozhi_chat_app_init(esp_xiaozhi_chat_app_t *xiaozhi_chat_
 static esp_err_t esp_xiaozhi_chat_app_audio(esp_xiaozhi_chat_app_t *xiaozhi_chat_app,
                                             esp_board_manager_adapter_info_t bsp_info);
 static esp_err_t xiaozhi_audio_release(esp_xiaozhi_chat_app_t *xiaozhi_chat_app,
-                                       const esp_board_manager_adapter_info_t *bsp_info);
+                                       const esp_board_manager_adapter_info_t *bsp_info,
+                                       bool keep_output);
+static esp_err_t xiaozhi_music_output_prepare(
+    const esp_board_manager_adapter_info_t *bsp_info);
+static esp_err_t xiaozhi_music_output_shutdown(
+    const esp_board_manager_adapter_info_t *bsp_info);
 static esp_err_t xiaozhi_runtime_enable(void);
 static esp_err_t xiaozhi_runtime_disable(void);
 static void xiaozhi_runtime_task(void *arg);
@@ -429,7 +449,8 @@ static void battery_monitor_display_callback(
     (void)context;
     if (state != NULL) {
         (void)esp_xiaozhi_chat_display_set_battery(
-            state->battery_percent, state->charging, state->valid);
+            state->battery_percent, state->charging,
+            state->valid || state->data_stale);
     }
 }
 
@@ -897,7 +918,9 @@ static esp_mcp_value_t camera_take_photo_do(const esp_mcp_property_list_t *prope
         .len = jlen,
     };
 
-    char *response = heap_caps_calloc(1, 4096, MALLOC_CAP_8BIT);
+    /* 识别响应只是文本，不能在拍照/TLS 峰值时再占用内部 SRAM。 */
+    char *response = heap_caps_calloc(
+        1, 4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (response == NULL) {
         app_camera_release_jpeg(jpeg);
         ESP_LOGE(TAG, "Failed to allocate explain response buffer");
@@ -1192,7 +1215,8 @@ static esp_mcp_value_t music_play_callback(const esp_mcp_property_list_t* proper
     if (url == NULL || *url == '\0') {
         return esp_mcp_value_create_bool(false);
     }
-    bool ok = (app_music_player_play(url) == ESP_OK);
+    bool ok = (esp_xiaozhi_chat_app_prepare_music() == ESP_OK &&
+               app_music_player_play(url) == ESP_OK);
     return esp_mcp_value_create_bool(ok);
 }
 
@@ -1411,6 +1435,39 @@ static void esp_xiaozhi_chat_app_audio_error(esp_err_t error)
     esp_xiaozhi_chat_display_set_emotion("sad");
 }
 
+static void xiaozhi_pairing_code_from_text(const char *text)
+{
+    if (text == NULL) {
+        return;
+    }
+    char code[APP_PAIRING_CODE_DIGITS + 1];
+    bool found = app_pairing_code_extract(text, code);
+    if (!found) {
+        size_t len = strlen(text);
+        const size_t capacity = sizeof(s_pairing_announcement) - 1;
+        if (len > capacity) {
+            text += len - capacity;
+            len = capacity;
+        }
+        size_t used = strlen(s_pairing_announcement);
+        if (used + len > capacity) {
+            size_t discard = used + len - capacity;
+            memmove(s_pairing_announcement, s_pairing_announcement + discard,
+                    used - discard);
+            used -= discard;
+        }
+        memcpy(s_pairing_announcement + used, text, len);
+        s_pairing_announcement[used + len] = '\0';
+        found = app_pairing_code_extract(s_pairing_announcement, code);
+    }
+    if (found) {
+        esp_err_t ret = esp_xiaozhi_chat_display_show_activation_code(code);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to queue pairing code popup: %s", esp_err_to_name(ret));
+        }
+    }
+}
+
 static void esp_xiaozhi_chat_app_audio_event(esp_xiaozhi_chat_event_t event, void *event_data, void *ctx)
 {
     esp_xiaozhi_chat_app_t *xiaozhi_chat_app =
@@ -1436,6 +1493,7 @@ static void esp_xiaozhi_chat_app_audio_event(esp_xiaozhi_chat_event_t event, voi
         esp_xiaozhi_chat_tts_state_t *tts = (esp_xiaozhi_chat_tts_state_t *)event_data;
         if (tts) {
             if (tts->state == ESP_XIAOZHI_CHAT_TTS_STATE_START) {
+                s_pairing_announcement[0] = '\0';
                 /* A new server answer opens a fresh playback generation. Stop
                  * feeding the recorder pipeline while the speaker is active:
                  * keeping it running made the AFE(FEED) ringbuffer fill and
@@ -1459,6 +1517,9 @@ static void esp_xiaozhi_chat_app_audio_event(esp_xiaozhi_chat_event_t event, voi
         }
         break;
     }
+    case ESP_XIAOZHI_CHAT_EVENT_CHAT_ALERT:
+        xiaozhi_pairing_code_from_text((const char *)event_data);
+        break;
     case ESP_XIAOZHI_CHAT_EVENT_CHAT_SYSTEM_CMD:
         if (event_data && strcmp((const char *)event_data, "reboot") == 0) {
             ESP_LOGI(TAG, "System command reboot, restarting");
@@ -1471,6 +1532,9 @@ static void esp_xiaozhi_chat_app_audio_event(esp_xiaozhi_chat_event_t event, voi
             const char *role_str = (text_data->role == ESP_XIAOZHI_CHAT_TEXT_ROLE_USER) ? "user" : "assistant";
             chat_role_t role = (text_data->role == ESP_XIAOZHI_CHAT_TEXT_ROLE_USER)
                                  ? CHAT_ROLE_USER : CHAT_ROLE_ASSISTANT;
+            if (role == CHAT_ROLE_ASSISTANT) {
+                xiaozhi_pairing_code_from_text(text_data->text);
+            }
             /* Persist locally and forward to the active page (the face page
              * shows it as an emote toast; the dialogue page appends a bubble). */
             app_chat_history_append(role, text_data->text);
@@ -1604,6 +1668,9 @@ static void esp_xiaozhi_chat_app_event(void *arg, esp_event_base_t event_base, i
     }
 }
 
+#define XIAOZHI_MCP_MOTION_INSTRUCTIONS \
+    "This device is a differential-drive desktop robot. Use self.motion.drive for forward, reverse, and steering, self.motion.spin for an in-place turn with a caller-selected duration, and self.motion.spin_360 for exactly one full calibrated revolution. For a one-circle request, you MUST call self.motion.spin_360 and must not simulate it with self.motion.drive or invent a duration. Use self.motion.stop to stop, self.motion.get_status to inspect state, and self.servo.set_angle, self.servo.nod, or self.servo.center for head control."
+
 static esp_err_t esp_xiaozhi_chat_app_init(esp_xiaozhi_chat_app_t *xiaozhi_chat_app)
 {
     ESP_RETURN_ON_FALSE(xiaozhi_chat_app != NULL, ESP_ERR_INVALID_ARG, TAG, "Invalid app");
@@ -1622,6 +1689,22 @@ static esp_err_t esp_xiaozhi_chat_app_init(esp_xiaozhi_chat_app_t *xiaozhi_chat_
             break;
         }
 
+        s_pairing_announcement[0] = '\0';
+        if (info.has_activation_code && info.activation_code != NULL) {
+            /* 弹窗接口复制字符串，info 在初始化结束后即可安全释放。 */
+            esp_err_t popup_ret = esp_xiaozhi_chat_display_show_activation_code(
+                info.activation_code);
+            if (popup_ret != ESP_OK) {
+                ESP_LOGW(TAG, "Failed to show OTA pairing code: %s",
+                         esp_err_to_name(popup_ret));
+            }
+        } else {
+            (void)esp_xiaozhi_chat_display_hide_activation_code();
+            if (info.activation_message != NULL) {
+                xiaozhi_pairing_code_from_text(info.activation_message);
+            }
+        }
+
         ret = esp_mcp_create(&mcp);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create MCP engine: %s", esp_err_to_name(ret));
@@ -1630,7 +1713,11 @@ static esp_err_t esp_xiaozhi_chat_app_init(esp_xiaozhi_chat_app_t *xiaozhi_chat_
 
         ret = esp_mcp_set_instructions(
             mcp,
-            "This device is a differential-drive desktop robot. Use self.motion.drive for forward, reverse, and steering, self.motion.spin for an in-place turn with a caller-selected duration, and self.motion.spin_360 for exactly one full calibrated revolution. For a one-circle request, you MUST call self.motion.spin_360 and must not simulate it with self.motion.drive or invent a duration. Use self.motion.stop to stop, self.motion.get_status to inspect state, and self.servo.set_angle, self.servo.nod, or self.servo.center for head control.");
+            app_language_text(
+                "The device conversation language is now Simplified Chinese (zh-CN). This replaces earlier language preferences. Respond in Simplified Chinese unless the user makes a new request for another language. "
+                XIAOZHI_MCP_MOTION_INSTRUCTIONS,
+                "The device conversation language is now English (en-US). This replaces earlier language preferences. Respond in English unless the user makes a new request for another language. "
+                XIAOZHI_MCP_MOTION_INSTRUCTIONS));
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to set motion MCP instructions: %s",
                      esp_err_to_name(ret));
@@ -1728,6 +1815,7 @@ static esp_err_t esp_xiaozhi_chat_app_init(esp_xiaozhi_chat_app_t *xiaozhi_chat_
         }
         mcp = NULL;
 
+        motion_behavior_set_xiaozhi_enabled(true);
         ret = esp_xiaozhi_chat_start(xiaozhi_chat_app->chat);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to start chat: %s", esp_err_to_name(ret));
@@ -1735,6 +1823,9 @@ static esp_err_t esp_xiaozhi_chat_app_init(esp_xiaozhi_chat_app_t *xiaozhi_chat_
         }
     } while (0);
 
+    if (ret != ESP_OK) {
+        motion_behavior_set_xiaozhi_enabled(false);
+    }
     if (ret != ESP_OK && xiaozhi_chat_app->chat != 0) {
         esp_err_t cleanup_ret = esp_xiaozhi_chat_deinit(xiaozhi_chat_app->chat);
         if (cleanup_ret == ESP_OK) {
@@ -2786,12 +2877,117 @@ static void esp_xiaozhi_chat_app_audio_selftest(esp_board_manager_adapter_info_t
     ESP_LOGI(TAG, "[AUDIO_SELFTEST] done (devices closed)");
 }
 
+/* Prepare only the shared speaker path. This is deliberately independent of
+ * the Xiaozhi recorder/AFE lifecycle so music also works while AI is disabled.
+ * The codec stays open across an AI toggle, but app_music_player_deinit() can
+ * still release its decoder task when the music page is left. */
+static esp_err_t xiaozhi_music_output_prepare(
+    const esp_board_manager_adapter_info_t *bsp_info)
+{
+    if (bsp_info == NULL || bsp_info->play_dev == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    bool opened_here = false;
+    esp_codec_dev_handle_t play_dev =
+        (esp_codec_dev_handle_t)bsp_info->play_dev;
+
+    if (!s_music_output_ready) {
+        esp_err_t ret = tbao_s31_board_set_5v_power(true);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+
+        esp_codec_dev_sample_info_t fs = {
+            .sample_rate = bsp_info->sample_rate,
+            .channel = bsp_info->channels,
+            .bits_per_sample = bsp_info->sample_bits,
+        };
+        if (esp_codec_dev_open(play_dev, &fs) != ESP_CODEC_DEV_OK) {
+            (void)tbao_s31_board_set_5v_power(false);
+            return ESP_FAIL;
+        }
+        opened_here = true;
+        s_play_dev = play_dev;
+
+        ret = tbao_s31_board_set_speaker(true);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Speaker enable failed: %s", esp_err_to_name(ret));
+        }
+        if (current_volume == 0) {
+            esp_codec_dev_set_out_mute(play_dev, true);
+        } else {
+            esp_codec_dev_set_out_mute(play_dev, false);
+            if (esp_codec_dev_set_out_vol(play_dev, current_volume) !=
+                    ESP_CODEC_DEV_OK) {
+                ESP_LOGW(TAG, "Failed to apply output volume to music path");
+            }
+        }
+        app_sfx_set_play_dev(play_dev, bsp_info->sample_rate);
+    } else {
+        /* The page may have released only the decoder task. Rebind the shared
+         * handle before recreating it. */
+        s_play_dev = play_dev;
+    }
+
+    if (app_music_player_init(play_dev, bsp_info->sample_rate) != ESP_OK) {
+        if (opened_here) {
+            app_sfx_set_play_dev(NULL, 0);
+            (void)tbao_s31_board_set_speaker(false);
+            (void)esp_codec_dev_close(play_dev);
+            (void)tbao_s31_board_set_5v_power(false);
+            s_play_dev = NULL;
+        }
+        return ESP_FAIL;
+    }
+
+    s_music_output_ready = true;
+    return ESP_OK;
+}
+
+/* Caller serializes this with s_audio_ctrl_mutex and ensures no AI playback
+ * task is still using the codec. */
+static esp_err_t xiaozhi_music_output_shutdown(
+    const esp_board_manager_adapter_info_t *bsp_info)
+{
+    esp_err_t first_error = ESP_OK;
+    app_sfx_set_play_dev(NULL, 0);
+
+    esp_err_t ret = tbao_s31_board_set_speaker(false);
+    if (ret != ESP_OK) {
+        first_error = ret;
+    }
+    if (bsp_info != NULL && bsp_info->play_dev != NULL &&
+            s_music_output_ready) {
+        if (esp_codec_dev_close((esp_codec_dev_handle_t)bsp_info->play_dev) !=
+                ESP_CODEC_DEV_OK && first_error == ESP_OK) {
+            first_error = ESP_FAIL;
+        }
+    }
+    s_play_dev = NULL;
+
+    if (s_audio_manager_ready) {
+        ret = audio_manager_deinit();
+        if (ret != ESP_OK && first_error == ESP_OK) {
+            first_error = ret;
+        }
+        s_audio_manager_ready = false;
+    }
+    ret = tbao_s31_board_set_5v_power(false);
+    if (ret != ESP_OK && first_error == ESP_OK) {
+        first_error = ret;
+    }
+    s_music_output_ready = false;
+    return first_error;
+}
+
 static esp_err_t esp_xiaozhi_chat_app_audio(esp_xiaozhi_chat_app_t *xiaozhi_chat_app, esp_board_manager_adapter_info_t bsp_info)
 {
     ESP_RETURN_ON_FALSE(xiaozhi_chat_app != NULL, ESP_ERR_INVALID_ARG, TAG, "Invalid app");
     ESP_RETURN_ON_FALSE(bsp_info.play_dev != NULL, ESP_ERR_INVALID_ARG, TAG, "Invalid playback device");
     ESP_RETURN_ON_FALSE(bsp_info.rec_dev != NULL, ESP_ERR_INVALID_ARG, TAG, "Invalid record device");
 
+    const bool output_was_ready = s_music_output_ready;
     memset(&s_audio_runtime, 0, sizeof(s_audio_runtime));
     xiaozhi_chat_app->read_thread = NULL;
     xiaozhi_chat_app->audio_channel = NULL;
@@ -2835,10 +3031,13 @@ static esp_err_t esp_xiaozhi_chat_app_audio(esp_xiaozhi_chat_app_t *xiaozhi_chat
     audio_feeder_config_t feeder_config = DEFAULT_AUDIO_FEEDER_CONFIG();
 
     do {
-        ret = audio_manager_init(&config);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to init audio manager: %s", esp_err_to_name(ret));
-            break;
+        if (!s_audio_manager_ready) {
+            ret = audio_manager_init(&config);
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to init audio manager: %s", esp_err_to_name(ret));
+                break;
+            }
+            s_audio_manager_ready = true;
         }
         s_audio_runtime.audio_manager_inited = true;
 
@@ -2848,6 +3047,7 @@ static esp_err_t esp_xiaozhi_chat_app_audio(esp_xiaozhi_chat_app_t *xiaozhi_chat
             break;
         }
         s_audio_runtime.play_dev_opened = true;
+        s_music_output_ready = true;
 
         esp_err_t speaker_ret = tbao_s31_board_set_speaker(true);
         ESP_LOGI(TAG, "[AUDIO] XL9555_P07 amplifier enable ret=%s",
@@ -2906,13 +3106,8 @@ static esp_err_t esp_xiaozhi_chat_app_audio(esp_xiaozhi_chat_app_t *xiaozhi_chat
         } else {
             s_audio_runtime.dsp_inited = true;
         }
-        /* Network music player: routes decoded PCM to the same codec. */
-        if (app_music_player_init((esp_codec_dev_handle_t)config.play_dev,
-                                  config.board_sample_rate) != ESP_OK) {
-            ESP_LOGW(TAG, "Music player init failed (continuing)");
-        } else {
-            s_audio_runtime.music_player_inited = true;
-        }
+        /* The MP3 player is intentionally not created here. Music owns that
+         * decoder task and creates it on demand through prepare_music(). */
         app_audio_bargein_register_interrupt_cb(esp_xiaozhi_chat_app_bargein_interrupt);
         app_audio_bargein_reset();
 
@@ -3024,14 +3219,18 @@ static esp_err_t esp_xiaozhi_chat_app_audio(esp_xiaozhi_chat_app_t *xiaozhi_chat
     } while (0);
 
     if (ret != ESP_OK) {
-        xiaozhi_audio_release(xiaozhi_chat_app, &bsp_info);
+        /* If the shared output was already active for the music page, keep it
+         * alive even when an AI-only startup step fails. */
+        xiaozhi_audio_release(xiaozhi_chat_app, &bsp_info,
+                              output_was_ready);
     }
 
     return ret;
 }
 
 static esp_err_t xiaozhi_audio_release(esp_xiaozhi_chat_app_t *xiaozhi_chat_app,
-                                       const esp_board_manager_adapter_info_t *bsp_info)
+                                       const esp_board_manager_adapter_info_t *bsp_info,
+                                       bool keep_output)
 {
     esp_err_t first_error = ESP_OK;
 
@@ -3053,8 +3252,10 @@ static esp_err_t xiaozhi_audio_release(esp_xiaozhi_chat_app_t *xiaozhi_chat_app,
         }
     }
 
-    /* Stop new direct SFX writes before the codec handle is closed. */
-    if (s_play_dev != NULL) {
+    /* Stop new direct SFX writes only when the shared output is really being
+     * torn down. Normal Xiaozhi disable keeps the speaker path available for
+     * the music page. */
+    if (!keep_output && s_play_dev != NULL) {
         app_sfx_set_play_dev(NULL, 0);
     }
     app_audio_bargein_register_interrupt_cb(NULL);
@@ -3081,9 +3282,11 @@ static esp_err_t xiaozhi_audio_release(esp_xiaozhi_chat_app_t *xiaozhi_chat_app,
     xiaozhi_audio_send_release();
     xiaozhi_preroll_deinit();
 
-    /* The music player has its own decoder task and must go away before the
-     * shared codec device is closed. */
-    if (s_audio_runtime.music_player_inited || s_play_dev != NULL) {
+    /* The music decoder is independent of the AI recorder. Keep it alive
+     * across a Xiaozhi toggle, but destroy it when the whole output path is
+     * being released. The music page also explicitly destroys it on exit. */
+    if (!keep_output &&
+            (app_music_player_is_initialized() || s_play_dev != NULL)) {
         esp_err_t ret = app_music_player_deinit();
         if (ret != ESP_OK && first_error == ESP_OK) {
             first_error = ret;
@@ -3119,29 +3322,14 @@ static esp_err_t xiaozhi_audio_release(esp_xiaozhi_chat_app_t *xiaozhi_chat_app,
         app_audio_dsp_deinit_playback();
     }
 
-    if (s_audio_runtime.play_dev_opened) {
-        esp_err_t ret = tbao_s31_board_set_speaker(false);
-        if (ret != ESP_OK && first_error == ESP_OK) {
-            first_error = ret;
-        }
-    }
     if (bsp_info != NULL && s_audio_runtime.rec_dev_opened && bsp_info->rec_dev != NULL) {
         esp_codec_dev_close((esp_codec_dev_handle_t)bsp_info->rec_dev);
     }
-    if (bsp_info != NULL && s_audio_runtime.play_dev_opened && bsp_info->play_dev != NULL) {
-        esp_codec_dev_close((esp_codec_dev_handle_t)bsp_info->play_dev);
-    }
-    s_play_dev = NULL;
-
-    if (s_audio_runtime.audio_manager_inited) {
-        esp_err_t ret = audio_manager_deinit();
+    if (!keep_output) {
+        esp_err_t ret = xiaozhi_music_output_shutdown(bsp_info);
         if (ret != ESP_OK && first_error == ESP_OK) {
             first_error = ret;
         }
-    }
-    esp_err_t power_ret = tbao_s31_board_set_5v_power(false);
-    if (power_ret != ESP_OK && first_error == ESP_OK) {
-        first_error = power_ret;
     }
 
     memset(&s_audio_runtime, 0, sizeof(s_audio_runtime));
@@ -3192,12 +3380,26 @@ static esp_err_t xiaozhi_runtime_enable(void)
     esp_err_t ret = esp_xiaozhi_chat_app_init(s_xiaozhi_chat_app);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to enable Xiaozhi chat: %s", esp_err_to_name(ret));
-        tbao_s31_board_set_5v_power(false);
+        if (s_audio_ctrl_mutex != NULL) {
+            xSemaphoreTake(s_audio_ctrl_mutex, portMAX_DELAY);
+        }
+        if (!app_music_player_is_initialized()) {
+            (void)xiaozhi_music_output_shutdown(&s_bsp_info);
+        }
+        if (s_audio_ctrl_mutex != NULL) {
+            xSemaphoreGive(s_audio_ctrl_mutex);
+        }
         return ret;
     }
 
     if (s_bsp_info.play_dev != NULL && s_bsp_info.rec_dev != NULL) {
+        if (s_audio_ctrl_mutex != NULL) {
+            xSemaphoreTake(s_audio_ctrl_mutex, portMAX_DELAY);
+        }
         ret = esp_xiaozhi_chat_app_audio(s_xiaozhi_chat_app, s_bsp_info);
+        if (s_audio_ctrl_mutex != NULL) {
+            xSemaphoreGive(s_audio_ctrl_mutex);
+        }
         if (ret != ESP_OK) {
             /* Network chat can remain active without local audio hardware. */
             ESP_LOGW(TAG, "Xiaozhi audio init failed; chat remains enabled: %s",
@@ -3213,6 +3415,8 @@ static esp_err_t xiaozhi_runtime_enable(void)
 
 static esp_err_t xiaozhi_runtime_disable(void)
 {
+    /* 先撤销小智动作，再关闭网络/音频；迟到的表情/MCP 回调不能重占 PWM。 */
+    motion_behavior_set_xiaozhi_enabled(false);
     if (s_xiaozhi_chat_app == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -3229,7 +3433,17 @@ static esp_err_t xiaozhi_runtime_disable(void)
         }
     }
 
-    esp_err_t audio_ret = xiaozhi_audio_release(s_xiaozhi_chat_app, &s_bsp_info);
+    /* Keep the shared output only while the music page owns a live decoder.
+     * Otherwise this is the last audio user and the codec/I2S/PA can sleep. */
+    if (s_audio_ctrl_mutex != NULL) {
+        xSemaphoreTake(s_audio_ctrl_mutex, portMAX_DELAY);
+    }
+    const bool music_active = app_music_player_is_initialized();
+    esp_err_t audio_ret = xiaozhi_audio_release(s_xiaozhi_chat_app, &s_bsp_info,
+                                                music_active);
+    if (s_audio_ctrl_mutex != NULL) {
+        xSemaphoreGive(s_audio_ctrl_mutex);
+    }
     if (audio_ret != ESP_OK && first_error == ESP_OK) {
         first_error = audio_ret;
     }
@@ -3247,6 +3461,8 @@ static esp_err_t xiaozhi_runtime_disable(void)
     }
 
     xiaozhi_camera_release();
+    s_pairing_announcement[0] = '\0';
+    (void)esp_xiaozhi_chat_display_hide_activation_code();
 
     esp_xiaozhi_chat_display_set_status("AI Disabled");
     return first_error;
@@ -3255,9 +3471,21 @@ static esp_err_t xiaozhi_runtime_disable(void)
 static void xiaozhi_runtime_task(void *arg)
 {
     (void)arg;
+    const TickType_t diagnostics_wait =
+        CONFIG_APP_MEMORY_DIAGNOSTICS_INTERVAL_SECONDS > 0
+            ? pdMS_TO_TICKS(CONFIG_APP_MEMORY_DIAGNOSTICS_INTERVAL_SECONDS * 1000U)
+            : portMAX_DELAY;
+    app_memory_log_heap("runtime_ready");
+    app_memory_log_current_task("runtime_ready");
 
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        /* 超时仅采样，不重试 ERROR 状态，也不触发新的生命周期操作。 */
+        if (ulTaskNotifyTake(pdTRUE, diagnostics_wait) == 0) {
+            app_memory_log_heap("periodic");
+            app_memory_log_current_task("periodic");
+            continue;
+        }
+        app_memory_log_heap("runtime_before");
 
         /* Requests can change while a network or audio lifecycle operation is
          * in progress. Finish the current operation, then converge on the
@@ -3268,12 +3496,31 @@ static void xiaozhi_runtime_task(void *arg)
 
             if (requested) {
                 if (s_runtime_state == ESP_XIAOZHI_CHAT_APP_STATE_ENABLED) {
-                    break;
+                    if (s_runtime_language == app_language_get()) {
+                        break;
+                    }
+                    /* 在原有 lifecycle worker 内重建，不能从 LVGL 回调直接
+                     * 停止网络/音频，也不能同时保留两套 AFE 和聊天资源。 */
+                    ESP_LOGI(TAG, "Language changed; restarting Xiaozhi for %s",
+                             app_language_code());
+                    s_runtime_state = ESP_XIAOZHI_CHAT_APP_STATE_STOPPING;
+                    ret = xiaozhi_runtime_disable();
+                    if (ret != ESP_OK) {
+                        s_runtime_last_error = ret;
+                        s_runtime_state = ESP_XIAOZHI_CHAT_APP_STATE_ERROR;
+                        break;
+                    }
+                    if (!s_runtime_requested) {
+                        s_runtime_state = ESP_XIAOZHI_CHAT_APP_STATE_DISABLED;
+                        continue;
+                    }
                 }
+                const app_language_t language = app_language_get();
                 s_runtime_state = ESP_XIAOZHI_CHAT_APP_STATE_STARTING;
                 ret = xiaozhi_runtime_enable();
                 s_runtime_last_error = ret;
                 if (ret == ESP_OK) {
+                    s_runtime_language = language;
                     s_runtime_state = ESP_XIAOZHI_CHAT_APP_STATE_ENABLED;
                 } else {
                     s_runtime_state = ESP_XIAOZHI_CHAT_APP_STATE_ERROR;
@@ -3292,10 +3539,21 @@ static void xiaozhi_runtime_task(void *arg)
                 s_runtime_state = ESP_XIAOZHI_CHAT_APP_STATE_DISABLED;
             }
 
-            if (s_runtime_requested == requested) {
+            if (s_runtime_requested == requested &&
+                (!requested || s_runtime_language == app_language_get())) {
                 break;
             }
         }
+        app_memory_log_heap("runtime_after");
+        app_memory_log_current_task("runtime_after");
+    }
+}
+
+void esp_xiaozhi_chat_app_notify_language_changed(void)
+{
+    /* 只发通知，关闭 AI 时不改变其开关；启动过程中的变化由 worker 合并。 */
+    if (s_runtime_task != NULL) {
+        xTaskNotifyGive(s_runtime_task);
     }
 }
 
@@ -3303,6 +3561,10 @@ esp_err_t esp_xiaozhi_chat_app_set_enabled(bool enabled)
 {
     if (s_xiaozhi_chat_app == NULL || s_runtime_task == NULL) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (enabled && !wifi_sta_is_connected()) {
+        ESP_LOGW(TAG, "Cannot enable Xiaozhi before WiFi provisioning");
+        return ESP_ERR_WIFI_NOT_CONNECT;
     }
 
     s_settings.xiaozhi_enabled = enabled;
@@ -3318,6 +3580,86 @@ esp_err_t esp_xiaozhi_chat_app_set_enabled(bool enabled)
             : ESP_XIAOZHI_CHAT_APP_STATE_STOPPING;
     }
     xTaskNotifyGive(s_runtime_task);
+    return ESP_OK;
+}
+
+esp_err_t esp_xiaozhi_chat_app_prepare_music(void)
+{
+    if (s_xiaozhi_chat_app == NULL || s_bsp_info.play_dev == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_audio_ctrl_mutex != NULL &&
+            xSemaphoreTake(s_audio_ctrl_mutex, 0) != pdTRUE) {
+        /* Music teardown may be waiting for a network decoder to stop. UI and
+         * MCP callers must retry instead of waiting behind that operation. */
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t ret = xiaozhi_music_output_prepare(&s_bsp_info);
+    if (s_audio_ctrl_mutex != NULL) {
+        xSemaphoreGive(s_audio_ctrl_mutex);
+    }
+    return ret;
+}
+
+esp_err_t esp_xiaozhi_chat_app_release_music(void)
+{
+    if (s_xiaozhi_chat_app == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_audio_ctrl_mutex != NULL &&
+            xSemaphoreTake(s_audio_ctrl_mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_FAIL;
+    }
+
+    esp_err_t first_error = app_music_player_deinit();
+    /* During STOPPING the worker either still owns live AI audio (and will see
+     * this decoder disappear), or it has already released AI audio and this
+     * page can finish the shared output teardown itself. */
+    const esp_xiaozhi_chat_app_state_t state = s_runtime_state;
+    const bool ai_audio_released = !s_audio_runtime.play_dev_opened &&
+        !s_audio_runtime.rec_dev_opened && !s_audio_runtime.playback_opened &&
+        !s_audio_runtime.recorder_opened && !s_audio_runtime.feeder_opened;
+    if ((state == ESP_XIAOZHI_CHAT_APP_STATE_DISABLED ||
+         state == ESP_XIAOZHI_CHAT_APP_STATE_ERROR ||
+         (state == ESP_XIAOZHI_CHAT_APP_STATE_STOPPING && ai_audio_released)) &&
+            s_music_output_ready && s_bsp_info.play_dev != NULL) {
+        esp_err_t ret = xiaozhi_music_output_shutdown(&s_bsp_info);
+        if (ret != ESP_OK && first_error == ESP_OK) {
+            first_error = ret;
+        }
+    }
+
+    if (s_audio_ctrl_mutex != NULL) {
+        xSemaphoreGive(s_audio_ctrl_mutex);
+    }
+    return first_error;
+}
+
+static void xiaozhi_music_release_task(void *arg)
+{
+    (void)arg;
+    esp_err_t ret = esp_xiaozhi_chat_app_release_music();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Background music release failed: %s",
+                 esp_err_to_name(ret));
+    }
+    s_music_release_pending = false;
+    vTaskDelete(NULL);
+}
+
+esp_err_t esp_xiaozhi_chat_app_release_music_async(void)
+{
+    if (s_music_release_pending) {
+        return ESP_OK;
+    }
+    s_music_release_pending = true;
+    BaseType_t task_ret = xTaskCreatePinnedToCoreWithCaps(
+        xiaozhi_music_release_task, "music_release", 4 * 1024, NULL, 4, NULL,
+        0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (task_ret != pdPASS) {
+        s_music_release_pending = false;
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
@@ -3345,6 +3687,7 @@ esp_err_t esp_xiaozhi_chat_app(void)
         ESP_LOGW(TAG, "Using default language after load failure: %s",
                  esp_err_to_name(language_ret));
     }
+    s_runtime_language = app_language_get();
     app_sfx_set_enabled(s_settings.ui_sounds_enabled);
     current_volume = s_settings.volume;
     current_brightness = s_settings.brightness;
@@ -3441,38 +3784,32 @@ esp_err_t esp_xiaozhi_chat_app(void)
             ESP_LOGI(TAG, "Xiaozhi disabled by saved settings; skip chat/audio startup");
         }
 
-        /* Network bring-up: connect to stored WiFi credentials.
-         *
-         * - No credentials at all (first boot): provisioning_enter() blocks and
-         *   shows the SoftAP config page; it reboots on success.
-         * - Credentials exist but the AP is unreachable: we wait up to
-         *   WIFI_CONNECT_TIMEOUT_MS; if still not joined, we enter provisioning
-         *   so the user can (re)configure WiFi. Without the network the AI chat
-         *   (emote / conversation) cannot work, so re-pairing is the right move
-         *   rather than leaving the board stuck offline.
+        /* Network bring-up: connect to stored WiFi credentials when available.
+         * Provisioning is deliberately opt-in. A fresh device (or a device
+         * whose AP is temporarily unavailable) must still reach the local UI;
+         * the user can enter Settings -> WLAN -> Configure WiFi when needed.
+         * An explicit request from that UI is handled before this connection
+         * attempt and enters the setup AP after the reboot.
          *
          * wifi_sta_connect_from_nvs() returns:
          *   ESP_OK               -> joined the stored AP
          *   ESP_ERR_NVS_NOT_FOUND / other NVS errors -> no stored creds
          *   ESP_FAIL             -> creds exist but could not connect within the
          *                            timeout window */
-#define WIFI_CONNECT_TIMEOUT_MS 30000   /* 30s: no network -> re-provision */
+#define WIFI_CONNECT_TIMEOUT_MS 30000   /* 30s: give stored AP a chance */
+        if (wifi_provisioning_take_request()) {
+            ESP_LOGI(TAG, "Explicit WiFi provisioning requested");
+            boot_splash_stop();
+            provisioning_enter();
+            return ESP_OK;
+        }
+
         esp_err_t wr = wifi_sta_connect_from_nvs(WIFI_CONNECT_TIMEOUT_MS);
         if (wr == ESP_OK) {
             ESP_LOGI(TAG, "WiFi connected to stored AP");
-        } else if (wr != ESP_FAIL) {
-            /* No stored credentials (first boot / wiped NVS): must provision. */
-            ESP_LOGW(TAG, "No stored WiFi credentials (%s); entering provisioning",
-                     esp_err_to_name(wr));
-            boot_splash_stop();
-            provisioning_enter();   /* blocks; reboots on success; never returns */
         } else {
-            /* Credentials exist but the AP was unreachable within the timeout:
-             * re-enter provisioning so the user can fix the WiFi. */
-            ESP_LOGW(TAG, "WiFi unreachable for %d ms; entering provisioning",
-                     WIFI_CONNECT_TIMEOUT_MS);
-            boot_splash_stop();
-            provisioning_enter();   /* blocks; reboots on success; never returns */
+            ESP_LOGW(TAG, "WiFi unavailable (%s); continuing without network",
+                     esp_err_to_name(wr));
         }
 
         /* Bring up the page UI: persist history, run the page state machine, and
@@ -3499,10 +3836,21 @@ esp_err_t esp_xiaozhi_chat_app(void)
         app_chat_history_init();
         ui_page_manager_init(s_pages, PAGE_MAX);
         ui_control_center_init();
+        esp_err_t glass_ble_ret = app_glass_ble_init();
+        if (glass_ble_ret != ESP_OK) {
+            ESP_LOGW(TAG, "Glass BLE unavailable: %s", esp_err_to_name(glass_ble_ret));
+        }
         esp_err_t motion_ret = motion_behavior_init();
         if (motion_ret != ESP_OK) {
             ESP_LOGW(TAG, "Motion controls unavailable; UI and expressions continue: %s",
                      esp_err_to_name(motion_ret));
+        }
+        if (motion_ret == ESP_OK) {
+            esp_err_t motion_serial_ret = motion_serial_debug_start();
+            if (motion_serial_ret != ESP_OK) {
+                ESP_LOGW(TAG, "Motion serial debug unavailable: %s",
+                         esp_err_to_name(motion_serial_ret));
+            }
         }
         esp_err_t face_follow_ret = app_face_follow_init();
         if (face_follow_ret != ESP_OK) {
@@ -3592,6 +3940,10 @@ esp_err_t esp_xiaozhi_chat_app(void)
             s_runtime_last_error = ESP_ERR_NO_MEM;
             ESP_LOGE(TAG, "Failed to create Xiaozhi runtime control task");
         }
+        /* Touch polling starts earlier so coordinates can be diagnosed during
+         * boot, but user input is enabled only after the splash/emote/page
+         * renderer handoff and runtime task setup are complete. */
+        ui_touch_set_enabled(true);
         return ESP_OK;
     } while (0);
 

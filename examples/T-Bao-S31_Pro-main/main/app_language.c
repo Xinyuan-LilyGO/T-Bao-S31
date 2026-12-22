@@ -32,6 +32,12 @@ static const language_entry_t s_common_text[] = {
     {"系统", "System"}, {"蓝牙", "Bluetooth"}, {"显示与声音", "Display & Sound"},
     {"电池与充电", "Battery & Charging"}, {"存储与设备", "Storage & Device"},
     {"无线网络", "Wireless Network"}, {"重启设备", "Restart Device"},
+    {"关机休眠", "Power Off (Sleep)"},
+    {"关机、重启与恢复", "Sleep, restart and recovery"},
+    {"进入深度休眠，屏幕熄灭。\n若无法唤醒，请按复位键。",
+     "The screen will turn off.\nUse Reset if wake-up fails."},
+    {"正在进入休眠", "Entering deep sleep"},
+    {"关机休眠不可用，请重启设备", "Sleep unavailable; restart the device"},
     {"恢复设置默认值", "Restore Defaults"}, {"取消", "Cancel"}, {"确认", "Confirm"},
     {"检测中", "Checking..."}, {"读取中", "Loading..."}, {"准备中", "Ready"},
     {"已连接", "Connected"}, {"未连接", "Disconnected"}, {"已挂载", "Mounted"},
@@ -71,8 +77,8 @@ static const language_entry_t s_common_text[] = {
     {"无活动", "No activity"}, {"轻微", "Low"}, {"活跃", "Active"},
     {"运动", "Motion"}, {"位置", "Position"}, {"朝向", "Heading"},
     {"电机", "Motor"}, {"执行器故障，已锁定；重启后检查接线", "Actuator fault locked; check wiring after restart"},
-    {"关闭", "Off"}, {"等待", "Waiting"}, {"第一次呼叫：你好小智", "First call: Hello Xiaozhi"},
-    {"第二次：你好小智，讲个笑话", "Second: Hello Xiaozhi, tell me a joke"},
+    {"关闭", "Off"}, {"等待", "Waiting"}, {"第一次呼叫：你好小智", "First call: nihao Xiaozhi"},
+    {"第二次：你好小智，讲个笑话", "Second: nihao Xiaozhi, tell me a joke"},
     {"仅唤醒小智", "Wake Xiaozhi only"}, {"就可以开始正常对话啦", "Then start a normal conversation"},
     {"运动:%d%%", "Motion: %d%%"}, {"播放结束", "Playback finished"},
     {"屏幕亮度", "Screen brightness"}, {"界面提示音", "Interface sounds"},
@@ -111,7 +117,7 @@ static const language_entry_t s_common_text[] = {
     {"震惊", "Shocked"}, {"困惑", "Confused"}, {"眨眼", "Winking"},
     {"前进", "Forward"}, {"左转", "Turn left"}, {"右转", "Turn right"},
     {"后退", "Reverse"}, {"急停", "Emergency stop"}, {"转一圈", "Spin"},
-    {"回中心", "Reset pose"}, {"人脸跟随: 开", "Face follow: On"},
+    {"点头", "Nod"}, {"人脸跟随: 开", "Face follow: On"},
     {"人脸跟随: 关", "Face follow: Off"}, {"运动", "Motion"},
     {"不可用", "Unavailable"}, {"故障锁定", "Fault locked"},
     {"保护停车", "Failsafe stop"}, {"动作中", "Action running"},
@@ -162,8 +168,11 @@ esp_err_t app_language_init(void)
     return ESP_OK;
 }
 
-app_language_t app_language_get(void) { return s_language; }
-bool app_language_is_english(void) { return s_language == APP_LANGUAGE_EN_US; }
+app_language_t app_language_get(void)
+{
+    return __atomic_load_n(&s_language, __ATOMIC_ACQUIRE);
+}
+bool app_language_is_english(void) { return app_language_get() == APP_LANGUAGE_EN_US; }
 
 esp_err_t app_language_set(app_language_t language)
 {
@@ -181,7 +190,7 @@ esp_err_t app_language_set(app_language_t language)
     }
     nvs_close(handle);
     if (ret == ESP_OK) {
-        s_language = language;
+        __atomic_store_n(&s_language, language, __ATOMIC_RELEASE);
     }
     return ret;
 }

@@ -68,9 +68,12 @@ typedef struct {
     /* Extra pulse time per pixel of centre offset, and its ceiling. */
     float yaw_pulse_ms_per_px;
     uint32_t yaw_pulse_max_ms;
-    /* Dose multiplier applied when the face is to screen-right, where the
-     * chassis turns harder than toward screen-left. */
+    /* Dose multiplier applied when the face is to screen-right. */
     float yaw_right_pulse_scale;
+    /* Extra drive multiplier for the weaker screen-left correction direction. */
+    float yaw_left_drive_scale;
+    /* Reduced drive multiplier for screen-right correction. */
+    float yaw_right_drive_scale;
     float vertical_kp;
     float vertical_ki;
     float vertical_kd;

@@ -26,6 +26,7 @@
 #include "font_awesome_symbols.h"
 #include "app_sfx.h"
 #include "app_language.h"
+#include "app_petlink.h"
 #include "lvgl.h"
 
 static const char *TAG = "CTRL_CENTER";
@@ -141,8 +142,7 @@ static lv_obj_t *make_text_label(lv_obj_t *parent, const char *text,
 
 static bool wifi_is_connected(void)
 {
-    wifi_ap_record_t record = {0};
-    return esp_wifi_sta_get_ap_info(&record) == ESP_OK;
+    return wifi_sta_is_connected();
 }
 
 static void set_status_text(const char *text, bool attention)
@@ -201,6 +201,9 @@ static const char *battery_tile_connection_text(
     if (state == NULL || !state->device_present || !state->part_id_valid) {
         return app_language_text("检测中", "Checking...");
     }
+    if (state->data_stale) {
+        return app_language_text("数据暂未更新", "Data temporarily stale");
+    }
     if (state->charge_done) {
         return app_language_text("已充满", "Full");
     }
@@ -223,7 +226,7 @@ static void update_battery_ui(void)
     battery_monitor_state_t state = {0};
     const bool available = battery_monitor_get_state(&state) == ESP_OK &&
                            state.device_present && state.part_id_valid;
-    const bool percent_valid = available && state.valid &&
+    const bool percent_valid = available && (state.valid || state.data_stale) &&
                                state.battery_percent >= 0 &&
                                state.battery_percent <= 100;
 
@@ -805,6 +808,7 @@ void ui_control_center_open(void)
     if (!s_inited || s_open || s_pending_open) {
         return;
     }
+    if (ui_page_manager_current() == PAGE_GAME) app_petlink_stop();
     s_pending_open = true;
     s_saved_face = (ui_page_manager_current() == PAGE_FACE);
     /* The emote face and LVGL cannot flush the same panel simultaneously. */

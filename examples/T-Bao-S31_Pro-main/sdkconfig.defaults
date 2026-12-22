@@ -1,23 +1,24 @@
 CONFIG_IDF_TARGET="esp32s31"
-# ESP-IDF 6.1 promotes default warnings (including LVGL deprecations) to
-# errors; keep the existing LVGL compatibility calls buildable during migration.
-CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y
+# 板载 USB-C 烧录口同时用于日志和运动调试输入。
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_COMPILER_CXX_EXCEPTIONS=y
 CONFIG_COMPILER_CXX_EXCEPTIONS_EMG_POOL_SIZE=1024
-
+# ESP-IDF 6.1 treats default warnings (including LVGL deprecations) as
+# errors; keep the existing compatibility calls buildable during migration.
+CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y
 CONFIG_BOOTLOADER_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
 CONFIG_BOOTLOADER_SKIP_VALIDATE_ALWAYS=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
-
+# The custom partition table and bundled assets require the full 16 MB flash.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
 CONFIG_HTTPD_MAX_URI_LEN=2048
 
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
-# The partition table and bundled assets occupy the full 16 MB flash.
-CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 # PSRAM (external SPI RAM, required by RGB LCD frame buffer)
 CONFIG_SPIRAM=y
@@ -37,8 +38,15 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
 # Wi-Fi and lwIP buffers prefer PSRAM first; the internal DRAM stays available
 # for WakeNet, DMA descriptors and the WebSocket/TLS task stacks.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
-# WebSocket transport task stack can live in PSRAM; the task control block
-# remains allocated from internal SRAM by FreeRTOS.
+# Put the .bss of lwip / net80211 / pp / bt and any variable marked
+# EXT_RAM_BSS_ATTR into PSRAM. This is static data that merely sits in internal
+# SRAM for the whole uptime; moving it directly raises the internal heap (the
+# linker reuses the freed DIRAM for the heap). The big app-owned arrays
+# (video/music scan results, the timer duration label buffer, the music URL) are
+# marked EXT_RAM_BSS_ATTR for the same reason.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# 仅允许已经确认 cache-safe 的任务使用 PSRAM 栈；WebSocket、LVGL 和
+# 小智 lifecycle 栈仍需保留在内部 SRAM，TCB 也保留在内部 SRAM。
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 
 # Offline face-following detector. Keep both model files in app Flash rodata so
@@ -59,6 +67,8 @@ CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=y
+# 复用现有任务，每 60 秒采样；不为诊断新增内部任务栈。
+CONFIG_APP_MEMORY_DIAGNOSTICS_INTERVAL_SECONDS=60
 
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
@@ -90,11 +100,30 @@ CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 CONFIG_ESP_WIFI_DYNAMIC_RX_MGMT_BUFFER=y
 
+# PHY PLL tracking allocates an esp_timer with ESP_ERROR_CHECK on EVERY
+# esp_phy_enable(), and the Wi-Fi "dream" power-save path enables/disables the
+# PHY continuously. When internal SRAM is fragmented (normal on this board once
+# XiaoZhi's AFE/WebSocket are up), that ~100-byte allocation fails and IDF
+# aborts the whole device (phy_track_pll_init, ESP_ERR_NO_MEM) even though the
+# failure is unrelated to the user's action. Disabling the periodic tracking
+# removes the only heap allocation in that path; the PHY keeps its boot-time
+# calibration. This trades a small temperature-drift margin for a device that
+# cannot be taken down by transient heap fragmentation.
+CONFIG_ESP_PHY_DEBUG=y
+CONFIG_ESP_PHY_DISABLE_PLL_TRACK=y
+
 # These entries are copied from ESP-HI (ESP32C3) to reduce memory usage
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
 # Keep the AMPDU receive window within both dynamic and static RX limits.
 CONFIG_ESP_WIFI_RX_BA_WIN=2
+# Each static TX buffer costs ~1.6 KiB of internal SRAM and is allocated for the
+# whole lifetime of the Wi-Fi driver. The default of 16 buffers reserves ~25 KiB
+# of the small internal heap even while idle. Data frames are also carried by
+# the 32 PSRAM-backed CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM buffers, so 8 static
+# buffers are enough for audio/WebSocket traffic and MJPEG bursts while freeing
+# ~13 KiB for LVGL/WakeNet/timers on this memory-constrained board.
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 CONFIG_NEWLIB_NANO_FORMAT=y
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
 
@@ -177,7 +206,7 @@ CONFIG_EMOTE_DEF_BG_COLOR=0x000000
 
 CONFIG_VOICE_WAKEUP_MODE=y
 CONFIG_AUDIO_AFE_ENABLE=y
-CONFIG_SR_WN_WN9_NIHAOMIAOBAN_TTS2=y
+# Keep only the required wake word model (你好小智).
 CONFIG_SR_WN_WN9_NIHAOXIAOZHI_TTS=y
 
 # Xiaozhi Chat Application: use WebSocket transport (same domain as OTA,
@@ -200,6 +229,10 @@ CONFIG_ESP_CAM_IO_PARL_OV2640=y
 CONFIG_ESP_CAM_IO_PARL_OV3660=y
 CONFIG_ESP_CAM_IO_PARL_OV5640=n
 CONFIG_ESP_CAM_IO_PARL_NT99141=n
+
+# 播放器仅接受 MJPEG，不注册闲置 H.264 decoder，也不为其预留内部 IRAM。
+# CONFIG_VIDEO_DECODER_SW_H264_SUPPORT is not set
+# CONFIG_ESP_H264_DECODER_IRAM is not set
 CONFIG_ESP_CAM_IO_PARL_FRAME_SIZE_AUTO=y
 CONFIG_ESP_CAM_IO_PARL_FRAME_SIZE_MUL=1
 CONFIG_ESP_CAM_IO_PARL_FRAME_SIZE_DIV=2
@@ -212,12 +245,15 @@ CONFIG_ESP_CAM_IO_PARL_PAYLOAD_SIZE=16384
 CONFIG_EXAMPLE_WIFI_SSID="HONOR"
 CONFIG_EXAMPLE_WIFI_PASSWORD="JIN060519"
 
-# Bluetooth A2DP sink (classic BR/EDR only; no esp_bt_controller_mem_release,
-# which previously crashed the S31 controller). BLE kept off to save RAM; the
-# app does not use BLE. S31 controller support requires ESP-IDF >= 08e0d30a.
+# Bluetooth dual mode: keep Classic Bluetooth/A2DP and enable BLE GATT for Glass Car.
 CONFIG_BT_ENABLED=y
-CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y
+CONFIG_BTDM_CTRL_MODE_BTDM=y
+# CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY is not set
 CONFIG_BT_BLUEDROID_ENABLED=y
 CONFIG_BT_CLASSIC_ENABLED=y
 CONFIG_BT_A2DP_ENABLE=y
-CONFIG_BT_BLE_ENABLED=n
+CONFIG_BT_BLE_ENABLED=y
+
+# BLE-enabled app size: optimize for size so it fits the 16 MB factory slot.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# CONFIG_COMPILER_OPTIMIZATION_DEBUG is not set
