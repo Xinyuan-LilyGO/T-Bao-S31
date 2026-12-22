@@ -50,6 +50,7 @@ typedef struct {
 
 typedef struct {
     bool valid;
+    bool manual_servo_loop;
     motion_source_t source;
     motion_segment_t segments[MOTION_MAX_SEGMENTS];
     size_t count;
@@ -85,6 +86,8 @@ static motion_calibration_t s_calibration_before;
 static bool s_calibrating;
 static bool s_ring_exclusive;
 static bool s_ring_authorized;
+static bool s_glass_exclusive;
+static bool s_glass_authorized;
 static void calibration_stop_locked(void);
 static bool s_servo_diag_initialized;
 static motion_source_t s_servo_diag_source;
@@ -106,7 +109,9 @@ static uint32_t s_motor_diag_last_ms;
 static const motion_source_t s_source_priority[] = {
     MOTION_SOURCE_SAFETY,
     MOTION_SOURCE_CALIBRATION,
+    MOTION_SOURCE_GLASS,
     MOTION_SOURCE_RING,
+    MOTION_SOURCE_SERIAL,
     MOTION_SOURCE_WEB,
     MOTION_SOURCE_TOUCH,
     MOTION_SOURCE_MCP,
@@ -153,6 +158,10 @@ static const char *motion_source_name(motion_source_t source)
         return "calibration";
     case MOTION_SOURCE_RING:
         return "ring";
+    case MOTION_SOURCE_GLASS:
+        return "glass";
+    case MOTION_SOURCE_SERIAL:
+        return "serial";
     case MOTION_SOURCE_NONE:
     default:
         return "none";
@@ -196,13 +205,12 @@ static bool select_command_locked(uint32_t current_ms,
                             sizeof(s_source_priority[0]); ++i) {
         const motion_source_t source = s_source_priority[i];
 
-        /* Sequences are normally considered after request slots so a live
-         * manual request remains authoritative. An MCP sequence is still an
-         * explicit user command, so let it outrank the autonomous follow
-         * heartbeat at the point where follow would otherwise win. */
-        if (source == MOTION_SOURCE_FOLLOW && s_sequence.valid &&
-            s_sequence.source == MOTION_SOURCE_MCP &&
-            s_sequence.index < s_sequence.count) {
+        /* 舵机循环按触屏来源仲裁；其余触屏和 MCP 序列仍让位于实时指令。 */
+        if (s_sequence.valid && s_sequence.index < s_sequence.count &&
+            ((source == MOTION_SOURCE_TOUCH && s_sequence.manual_servo_loop) ||
+             (source == MOTION_SOURCE_FOLLOW &&
+              (s_sequence.source == MOTION_SOURCE_MCP ||
+               s_sequence.source == MOTION_SOURCE_TOUCH)))) {
             const motion_segment_t *segment =
                 &s_sequence.segments[s_sequence.index];
             selected->valid = true;
@@ -253,13 +261,12 @@ static bool select_servo_command_locked(uint32_t current_ms,
                             sizeof(s_source_priority[0]); ++i) {
         const motion_source_t source = s_source_priority[i];
 
-        /* An MCP sequence is explicitly allowed to outrank follow at the
-         * same point where the wheel selector gives it priority. A segment
-         * without servo control is only a wheel command, so keep searching
-         * for a lower-priority source that still owns the camera. */
-        if (source == MOTION_SOURCE_FOLLOW && s_sequence.valid &&
-            s_sequence.source == MOTION_SOURCE_MCP &&
-            s_sequence.index < s_sequence.count) {
+        /* 与车轮仲裁一致；不控制舵机的动作仍允许跟随控制舵机。 */
+        if (s_sequence.valid && s_sequence.index < s_sequence.count &&
+            ((source == MOTION_SOURCE_TOUCH && s_sequence.manual_servo_loop) ||
+             (source == MOTION_SOURCE_FOLLOW &&
+              (s_sequence.source == MOTION_SOURCE_MCP ||
+               s_sequence.source == MOTION_SOURCE_TOUCH)))) {
             const motion_segment_t *segment =
                 &s_sequence.segments[s_sequence.index];
             if (segment->servo_enabled) {
@@ -607,6 +614,10 @@ static void manager_step(void)
             s_sequence.index++;
             if (s_sequence.index >= s_sequence.count) {
                 memset(&s_sequence, 0, sizeof(s_sequence));
+            } else if (s_sequence.manual_servo_loop &&
+                       s_sequence.index == s_sequence.count - 1) {
+                /* 跳过只在主动停止时才执行的末段，回到第一个循环段。 */
+                s_sequence.index = 1;
             }
         }
     }
@@ -654,6 +665,8 @@ esp_err_t motion_manager_init(void)
         s_calibrating = false;
         s_ring_exclusive = false;
         s_ring_authorized = false;
+        s_glass_exclusive = false;
+        s_glass_authorized = false;
         memset(s_requests, 0, sizeof(s_requests));
         s_enabled_sources = (1U << MOTION_SOURCE_COUNT) - 1U;
         memset(&s_sequence, 0, sizeof(s_sequence));
@@ -767,7 +780,9 @@ esp_err_t motion_manager_submit(motion_source_t source,
         return ESP_ERR_TIMEOUT;
     }
     if ((s_ring_exclusive && source != MOTION_SOURCE_RING && source != MOTION_SOURCE_SAFETY) ||
+        (s_glass_exclusive && source != MOTION_SOURCE_GLASS && source != MOTION_SOURCE_SAFETY) ||
         (!s_ring_exclusive && source == MOTION_SOURCE_RING) ||
+        (!s_glass_exclusive && source == MOTION_SOURCE_GLASS) ||
         (s_calibrating && source != MOTION_SOURCE_CALIBRATION &&
          source != MOTION_SOURCE_SAFETY) ||
         (!s_calibrating && source == MOTION_SOURCE_CALIBRATION)) {
@@ -778,15 +793,26 @@ esp_err_t motion_manager_submit(motion_source_t source,
         xSemaphoreGive(s_mutex);
         return ESP_ERR_INVALID_STATE;
     }
-    if (source == MOTION_SOURCE_RING && !s_ring_authorized) {
+    if ((source == MOTION_SOURCE_RING && !s_ring_authorized) ||
+        (source == MOTION_SOURCE_GLASS && !s_glass_authorized)) {
         xSemaphoreGive(s_mutex);
         return ESP_ERR_INVALID_STATE;
     }
     if (source == MOTION_SOURCE_SAFETY) {
         s_ring_authorized = false;
+        s_glass_authorized = false;
         s_requests[MOTION_SOURCE_RING].valid = false;
-        if (s_sequence.valid && s_sequence.source == MOTION_SOURCE_RING)
+        s_requests[MOTION_SOURCE_GLASS].valid = false;
+        if (s_sequence.valid &&
+            (s_sequence.source == MOTION_SOURCE_RING ||
+             s_sequence.source == MOTION_SOURCE_GLASS))
             memset(&s_sequence, 0, sizeof(s_sequence));
+    }
+    /* 实时手动控制或安全请求接管后，不自动恢复循环或回中。 */
+    if (s_sequence.manual_servo_loop &&
+        (source == MOTION_SOURCE_TOUCH || source == MOTION_SOURCE_WEB ||
+         source == MOTION_SOURCE_SAFETY)) {
+        memset(&s_sequence, 0, sizeof(s_sequence));
     }
     s_requests[source].valid = true;
     s_requests[source].request = *request;
@@ -836,17 +862,36 @@ void motion_manager_set_sources_enabled(uint32_t source_mask, bool enabled)
     }
 }
 
+static esp_err_t start_sequence(motion_source_t source,
+                                const motion_segment_t *segments,
+                                size_t count, bool manual_servo_loop);
+
 esp_err_t motion_manager_start_sequence(motion_source_t source,
                                          const motion_segment_t *segments,
                                          size_t count)
 {
+    return start_sequence(source, segments, count, false);
+}
+
+esp_err_t motion_manager_start_manual_servo_loop(const motion_segment_t *segments,
+                                                 size_t count)
+{
+    return start_sequence(MOTION_SOURCE_TOUCH, segments, count, true);
+}
+
+static esp_err_t start_sequence(motion_source_t source,
+                                const motion_segment_t *segments,
+                                size_t count, bool manual_servo_loop)
+{
     if (!source_valid(source) || segments == NULL || count == 0 ||
-        count > MOTION_MAX_SEGMENTS || s_mutex == NULL ||
-        !s_available || s_faulted) {
+        (manual_servo_loop && count < 3) || count > MOTION_MAX_SEGMENTS ||
+        s_mutex == NULL || !s_available || s_faulted) {
         return ESP_ERR_INVALID_ARG;
     }
     for (size_t i = 0; i < count; ++i) {
-        if (segments[i].duration_ms == 0 ||
+        if ((manual_servo_loop && (!segments[i].servo_enabled ||
+                                  segments[i].linear != 0.0f || segments[i].angular != 0.0f)) ||
+            segments[i].duration_ms == 0 ||
             segments[i].duration_ms > MOTION_MAX_SEGMENT_MS ||
             segments[i].linear < -1.0f || segments[i].linear > 1.0f ||
             segments[i].angular < -1.0f || segments[i].angular > 1.0f ||
@@ -861,7 +906,9 @@ esp_err_t motion_manager_start_sequence(motion_source_t source,
         return ESP_ERR_TIMEOUT;
     }
     if ((s_ring_exclusive && source != MOTION_SOURCE_RING && source != MOTION_SOURCE_SAFETY) ||
+        (s_glass_exclusive && source != MOTION_SOURCE_GLASS && source != MOTION_SOURCE_SAFETY) ||
         (!s_ring_exclusive && source == MOTION_SOURCE_RING) ||
+        (!s_glass_exclusive && source == MOTION_SOURCE_GLASS) ||
         (s_calibrating && source != MOTION_SOURCE_CALIBRATION &&
          source != MOTION_SOURCE_SAFETY) ||
         (!s_calibrating && source == MOTION_SOURCE_CALIBRATION)) {
@@ -869,6 +916,10 @@ esp_err_t motion_manager_start_sequence(motion_source_t source,
         return ESP_ERR_INVALID_STATE;
     }
     if ((s_enabled_sources & (1U << source)) == 0) {
+        xSemaphoreGive(s_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (source == MOTION_SOURCE_GLASS && !s_glass_authorized) {
         xSemaphoreGive(s_mutex);
         return ESP_ERR_INVALID_STATE;
     }
@@ -882,10 +933,31 @@ esp_err_t motion_manager_start_sequence(motion_source_t source,
     memcpy(s_sequence.segments, segments, count * sizeof(segments[0]));
     s_sequence.source = source;
     s_sequence.count = count;
+    s_sequence.manual_servo_loop = manual_servo_loop;
     s_sequence.valid = true;
     s_requests[source].valid = false;
     xSemaphoreGive(s_mutex);
     return ESP_OK;
+}
+
+static bool manual_servo_loop_active_locked(void)
+{
+    return s_sequence.valid && s_sequence.manual_servo_loop &&
+           s_sequence.index < s_sequence.count - 1;
+}
+
+bool motion_manager_stop_manual_servo_loop(void)
+{
+    if (s_mutex == NULL || xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) {
+        return false;
+    }
+    const bool was_active = manual_servo_loop_active_locked();
+    if (was_active) {
+        s_sequence.index = s_sequence.count - 1;
+        s_sequence.elapsed_ms = 0;
+    }
+    xSemaphoreGive(s_mutex);
+    return was_active;
 }
 
 void motion_manager_stop_all(void)
@@ -893,6 +965,7 @@ void motion_manager_stop_all(void)
     int held_servo_pulse_us = MOTION_DEFAULT_SERVO_PULSE_US;
     if (s_mutex != NULL && xSemaphoreTake(s_mutex, portMAX_DELAY) == pdTRUE) {
         s_ring_authorized = false;
+        s_glass_authorized = false;
         clear_all_requests_locked();
         s_current_motor_a = 0.0f;
         s_current_motor_b = 0.0f;
@@ -961,7 +1034,7 @@ esp_err_t motion_manager_ring_session(bool active)
         xSemaphoreGive(s_mutex);
         return ESP_OK;
     }
-    if (active && (!s_available || s_faulted || s_calibrating ||
+    if (active && (s_glass_exclusive || !s_available || s_faulted || s_calibrating ||
         request_active(&s_requests[MOTION_SOURCE_SAFETY], now_ms()) ||
         (s_sequence.valid && s_sequence.source == MOTION_SOURCE_SAFETY))) {
         xSemaphoreGive(s_mutex);
@@ -1000,13 +1073,59 @@ void motion_manager_ring_stop(void)
     }
 }
 
+esp_err_t motion_manager_glass_session(bool active)
+{
+    if (s_mutex == NULL || xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE)
+        return ESP_ERR_INVALID_STATE;
+    if (!active && !s_glass_exclusive) {
+        xSemaphoreGive(s_mutex);
+        return ESP_OK;
+    }
+    if (active && (s_ring_exclusive || !s_available || s_faulted || s_calibrating ||
+        request_active(&s_requests[MOTION_SOURCE_SAFETY], now_ms()) ||
+        (s_sequence.valid && s_sequence.source == MOTION_SOURCE_SAFETY))) {
+        xSemaphoreGive(s_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    calibration_stop_locked();
+    s_glass_authorized = false;
+    s_glass_exclusive = active;
+    xSemaphoreGive(s_mutex);
+    return ESP_OK;
+}
+
+esp_err_t motion_manager_glass_arm(void)
+{
+    if (s_mutex == NULL || xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE)
+        return ESP_ERR_INVALID_STATE;
+    if (!s_glass_exclusive || !s_available || s_faulted || s_calibrating ||
+        request_active(&s_requests[MOTION_SOURCE_SAFETY], now_ms()) ||
+        (s_sequence.valid && s_sequence.source == MOTION_SOURCE_SAFETY)) {
+        xSemaphoreGive(s_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    calibration_stop_locked();
+    s_glass_authorized = true;
+    xSemaphoreGive(s_mutex);
+    return ESP_OK;
+}
+
+void motion_manager_glass_stop(void)
+{
+    if (s_mutex != NULL && xSemaphoreTake(s_mutex, portMAX_DELAY) == pdTRUE) {
+        s_glass_authorized = false;
+        if (s_glass_exclusive) calibration_stop_locked();
+        xSemaphoreGive(s_mutex);
+    }
+}
+
 esp_err_t motion_manager_calibration_begin(motion_calibration_t *out_config)
 {
     if (out_config == NULL || s_mutex == NULL ||
         xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (!s_available || s_faulted || s_calibrating || s_ring_exclusive) {
+    if (!s_available || s_faulted || s_calibrating || s_ring_exclusive || s_glass_exclusive) {
         xSemaphoreGive(s_mutex);
         return ESP_ERR_INVALID_STATE;
     }
@@ -1096,5 +1215,6 @@ void motion_manager_get_state(motion_state_t *out_state)
         return;
     }
     *out_state = s_state;
+    out_state->manual_servo_loop_active = manual_servo_loop_active_locked();
     xSemaphoreGive(s_mutex);
 }

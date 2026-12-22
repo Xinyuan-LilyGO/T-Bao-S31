@@ -14,6 +14,7 @@ typedef enum {
     MOTION_BEHAVIOR_ACTION_GREETING,
     MOTION_BEHAVIOR_ACTION_WIGGLE,
     MOTION_BEHAVIOR_ACTION_NOD,
+    MOTION_BEHAVIOR_ACTION_NOD_FULL,
 } motion_behavior_action_t;
 
 esp_err_t motion_behavior_init(void);
@@ -43,6 +44,9 @@ esp_err_t motion_behavior_start_spin_360(bool clockwise);
 esp_err_t motion_behavior_start_named(motion_behavior_action_t action);
 /* 页面发起的动作归 TOUCH 所有，不依赖小智 MCP 是否启用。 */
 esp_err_t motion_behavior_start_manual_named(motion_behavior_action_t action);
+/* 分步续租的转圈：沿用现有定时时长与加速参数，worker 停摆后 120 ms 过期。 */
+uint32_t motion_behavior_spin_duration_ms(void);
+esp_err_t motion_behavior_glass_spin_step(uint32_t elapsed_ms);
 
 #ifdef __cplusplus
 }

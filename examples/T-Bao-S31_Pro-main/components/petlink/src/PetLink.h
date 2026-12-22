@@ -2,10 +2,12 @@
 #include "PetLinkCore.h"
 #include "esp_err.h"
 #include "esp_now.h"
+#include "esp_idf_version.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
 namespace petlink {
+enum class Profile : uint8_t { Ring, Glass };
 enum class Phase : uint8_t { Off, Searching, Pairing, Confirm, Ready, Driving, Stopped, Error };
 struct Snapshot {
   Phase phase=Phase::Off;
@@ -35,8 +37,11 @@ struct Callbacks {
 class Endpoint {
  public:
   // 网络状态只由 poll() 的任务写，其他任务仅发原子命令和读取快照。
-  esp_err_t begin(bool car,const Callbacks& callbacks=Callbacks());
+  esp_err_t begin(bool car,const Callbacks& callbacks=Callbacks(),Profile profile=Profile::Ring);
+  esp_err_t selectProfile(Profile profile);
   esp_err_t resumeRadio();
+  // 释放本次 ESP-NOW 会话，允许同一进程切换到另一种 companion profile。
+  esp_err_t shutdownRadio();
   bool radioIdle() const { return !active_ && !closingUntil_; }
   void poll();
   void open() { command(1); }
@@ -58,7 +63,11 @@ class Endpoint {
   struct Crypto;
   static Endpoint* instance_;
   static void receive(const esp_now_recv_info_t*,const uint8_t*,int);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5,5,0)
   static void sent(const esp_now_send_info_t*,esp_now_send_status_t);
+#else
+  static void sent(const uint8_t*,esp_now_send_status_t);
+#endif
   void command(uint32_t value) { __atomic_fetch_or(&commands_,value,__ATOMIC_RELEASE); }
   void handle(const Rx&,uint32_t);
   void send(Type,const uint8_t*,uint16_t,bool broadcast=false,bool bootstrap=false);
@@ -82,6 +91,11 @@ class Endpoint {
   bool acceptInteraction(const Packet&,uint32_t);
   bool acceptSequence(Type,uint32_t);
 
+  const char* bondNamespace() const { return profile_==Profile::Glass ? "glass_bond" : "petlink"; }
+  uint8_t wireRole() const { return uint8_t(car_ ? 1 : profile_==Profile::Glass ? 2 : 0); }
+  uint8_t peerRole() const { return car_ ? uint8_t(profile_==Profile::Glass ? 2 : 0) : 1; }
+  bool validAction(uint8_t value) const { return value>=1 && value<=uint8_t(profile_==Profile::Glass ? 7 : 6); }
+  Profile profile_=Profile::Ring;
   bool car_=false,active_=false,bound_=false,connected_=false,pairing_=false;
   bool localConfirmed_=false,remoteConfirmed_=false,needRelease_=true,wasHeld_=false;
   bool rxSeen_=false,ready_=false;

@@ -10,7 +10,8 @@ set(SOURCES "esp_xiaozhi_chat_app.c" "esp_xiaozhi_chat_display.c" "app_main.c" "
              "face_target_tracker.c" "face_follow_controller.c" "app_face_follow.cpp"
              "tbao_s31_board.c"
             "actuator_control.cpp" "app_petlink.cpp" "game_pet_companion.c" "pet_companion_avatar.cpp"
-            "motion_math.c" "motion_calibration.c" "motion_manager.c" "motion_behavior.c" "motion_mcp.c" "motion_web_server.cpp"
+            "game_glass_control.c" "glass_companion_avatar.cpp" "app_glass_ble.cpp"
+            "motion_math.c" "motion_calibration.c" "motion_manager.c" "motion_behavior.c" "motion_serial_debug.c" "motion_mcp.c" "motion_web_server.cpp"
             "muyu_gif.c" "launcher_icons.c" "launcher_wallpaper.c"
             "ui_touch.c" "ui_page_manager.c" "ui_control_center.c" "ui_page_style.c"
             "page_face.c" "page_launcher.c" "page_xiaozhi.c" "page_dialogue.c" "page_camera.c" "page_music.c" "page_video.c" "page_game.c" "page_timer.c" "page_motion.c" "page_motion_calibration.c" "page_face_follow.c"
@@ -61,6 +62,7 @@ idf_component_register(SRCS ${SOURCES}
                          driver
                          esp_timer
                          esp_partition
+                         bt
                        PRIV_REQUIRES
                          esp_app_format
                        WHOLE_ARCHIVE

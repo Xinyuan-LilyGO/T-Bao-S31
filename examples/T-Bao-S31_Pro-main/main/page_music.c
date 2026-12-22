@@ -97,7 +97,10 @@ static int64_t s_play_epoch_ms = 0;     /* when playing began (for bar animation
 
 static void fmt_time(int64_t ms, char *buf, size_t n)
 {
-    int s = (int)(ms / 1000);
+    int s = ms > 0 ? (int)(ms / 1000) : 0;
+    if (s > 99 * 60 + 59) {
+        s = 99 * 60 + 59;
+    }
     snprintf(buf, n, "%02d:%02d", s / 60, s % 60);
 }
 
@@ -152,8 +155,8 @@ static void refresh_state(void)
             lv_bar_set_value(s_bar, sec * 100 / TRACK_LEN_S, LV_ANIM_OFF);
         }
         if (s_time) {
-            char buf[32];
-            char cur[8], tot[8];
+            char buf[48];
+            char cur[16], tot[16];
             fmt_time(s_pos_ms, cur, sizeof(cur));
             fmt_time((int64_t)TRACK_LEN_S * 1000, tot, sizeof(tot));
             snprintf(buf, sizeof(buf), "%s / %s", cur, tot);

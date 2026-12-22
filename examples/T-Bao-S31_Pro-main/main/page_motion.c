@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "app_language.h"
 #include "app_sfx.h"
@@ -49,6 +50,7 @@ static lv_obj_t *s_output_label;
 static lv_obj_t *s_notice_label;
 static lv_obj_t *s_servo_label;
 static lv_obj_t *s_servo_slider;
+static lv_obj_t *s_nod_label;
 static bool s_manual_active;
 static bool s_servo_active;
 static motion_direction_t s_manual_direction;
@@ -89,6 +91,14 @@ static void refresh_motion_state(void)
 {
     motion_state_t state;
     motion_manager_get_state(&state);
+
+    if (s_nod_label != NULL) {
+        const char *text = state.manual_servo_loop_active ?
+            app_language_text("停止点头", "Stop Nod") : app_language_text("点头", "Nod");
+        if (strcmp(lv_label_get_text(s_nod_label), text) != 0) {
+            lv_label_set_text(s_nod_label, text);
+        }
+    }
 
     const int heading = (int)lroundf(state.pose.theta_rad * 180.0f /
                                      3.14159265358979323846f);
@@ -230,17 +240,22 @@ static void motion_spin_cb(lv_event_t *event)
     }
 }
 
-static void motion_reset_pose_cb(lv_event_t *event)
+static void motion_nod_cb(lv_event_t *event)
 {
     (void)event;
     app_sfx_play(APP_SFX_TAP);
+    if (motion_manager_stop_manual_servo_loop()) {
+        refresh_motion_state();
+        return;
+    }
+
     s_manual_active = false;
     s_servo_active = false;
-    motion_behavior_release_manual();
     motion_manager_stop_all();
-    motion_manager_reset_pose();
-    if (s_notice_label != NULL) {
-        lv_label_set_text(s_notice_label, app_language_text("请先把车实际放回桌面中心，再使用此坐标", "Place the car at the desk center before using this pose"));
+    const esp_err_t ret = motion_behavior_start_manual_named(MOTION_BEHAVIOR_ACTION_NOD_FULL);
+    if (ret != ESP_OK && s_notice_label != NULL) {
+        lv_label_set_text(s_notice_label, app_language_text(
+            "运动不可用或动作被拒绝", "Motion unavailable or action rejected"));
     }
     refresh_motion_state();
 }
@@ -289,6 +304,7 @@ esp_err_t page_motion_on_enter(void)
     s_notice_label = NULL;
     s_servo_label = NULL;
     s_servo_slider = NULL;
+    s_nod_label = NULL;
     s_manual_active = false;
     s_servo_active = false;
     s_servo_pulse_us = ACTUATOR_SERVO_PULSE_CENTER_US;
@@ -334,8 +350,9 @@ esp_err_t page_motion_on_enter(void)
 
     create_button(root, "转一圈", 45, 244, 105, 34, 0xAF52DE,
                   motion_spin_cb, NULL, LV_EVENT_CLICKED);
-    create_button(root, "回中心", 170, 244, 105, 34, 0x5A6575,
-                  motion_reset_pose_cb, NULL, LV_EVENT_CLICKED);
+    lv_obj_t *nod_button = create_button(root, "点头", 170, 244, 105, 34, 0x5A6575,
+                                         motion_nod_cb, NULL, LV_EVENT_CLICKED);
+    s_nod_label = nod_button != NULL ? lv_obj_get_child(nod_button, 0) : NULL;
 
     s_servo_label = lv_label_create(root);
     set_label_style(s_servo_label, &font_puhui_16_4,
@@ -388,6 +405,7 @@ esp_err_t page_motion_on_exit(void)
     s_notice_label = NULL;
     s_servo_label = NULL;
     s_servo_slider = NULL;
+    s_nod_label = NULL;
     return ESP_OK;
 }
 

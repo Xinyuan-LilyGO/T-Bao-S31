@@ -23,7 +23,7 @@
  * distance the face has to travel. The brake ramp finishes the movement, and
  * the next detector frame decides whether another pulse is needed.
  */
-#define FACE_FOLLOW_DEFAULT_YAW_DRIVE 0.14f
+#define FACE_FOLLOW_DEFAULT_YAW_DRIVE 0.18f
 #define FACE_FOLLOW_DEFAULT_YAW_PREDICTED_DRIVE 0.12f
 /* Stop band / release band as a fraction of the frame half-width.
  *
@@ -38,13 +38,13 @@
 #define FACE_FOLLOW_DEFAULT_YAW_PULSE_MS 40U
 #define FACE_FOLLOW_DEFAULT_YAW_PULSE_MS_PER_PX 0.7f
 #define FACE_FOLLOW_DEFAULT_YAW_PULSE_MAX_MS 200U
-/* This chassis turns noticeably harder toward screen-right than toward the
- * screen-left (the original controller compensated with a 0.05/0.09 command
- * cap). A right-edge correction therefore overshot, sometimes far enough to
- * throw the face to the left edge, and the resulting left/right exchange
- * could walk the face out of frame. Scale the right-hand dose down instead of
- * lowering its drive, so the wheel duty stays above the gearbox breakaway. */
-#define FACE_FOLLOW_DEFAULT_YAW_RIGHT_PULSE_SCALE 0.60f
+/* The current chassis needs the same correction dose on both sides. The
+ * previous 0.60 value shortened screen-right pulses and made that direction
+ * stall before the wheels could turn. */
+#define FACE_FOLLOW_DEFAULT_YAW_RIGHT_PULSE_SCALE 0.85f
+/* Screen-left correction gets more drive; screen-right gets less. */
+#define FACE_FOLLOW_DEFAULT_YAW_LEFT_DRIVE_SCALE 1.50f
+#define FACE_FOLLOW_DEFAULT_YAW_RIGHT_DRIVE_SCALE 0.85f
 /* Camera x coordinates are mirrored relative to the calibrated chassis yaw:
  * a face on screen-right needs the positive (manual-page left) command to
  * bring it back toward the image center on this board. */
@@ -388,9 +388,13 @@ static float horizontal_command_for_target(
                                  (float)config->yaw_pulse_max_ms));
     controller->yaw_pulse_ms = pulse_ms;
 
-    const float drive =
+    const float base_drive =
         target->predicted ? config->yaw_predicted_drive : config->yaw_drive;
-    /* Positive offset is screen-right; this board's camera is mirrored, so
+    const float drive_scale = offset_px < 0.0f
+                                  ? config->yaw_left_drive_scale
+                                  : config->yaw_right_drive_scale;
+    const float drive = clampf(base_drive * drive_scale, 0.0f, 1.0f);
+    /* Positive offset is screen-right. This board's camera is mirrored, so
      * use the calibrated positive yaw command to turn the chassis inward. */
     return FACE_FOLLOW_DEFAULT_YAW_SIGN *
            (offset_px > 0.0f ? drive : -drive);
@@ -435,7 +439,13 @@ static bool valid_config(const face_follow_controller_config_t *config)
            config->yaw_pulse_max_ms >= config->yaw_pulse_ms &&
            isfinite(config->yaw_right_pulse_scale) &&
            config->yaw_right_pulse_scale > 0.0f &&
-           config->yaw_right_pulse_scale <= 1.0f &&
+           config->yaw_right_pulse_scale <= 1.5f &&
+           isfinite(config->yaw_left_drive_scale) &&
+           config->yaw_left_drive_scale > 0.0f &&
+           config->yaw_left_drive_scale <= 2.0f &&
+           isfinite(config->yaw_right_drive_scale) &&
+           config->yaw_right_drive_scale > 0.0f &&
+           config->yaw_right_drive_scale <= 2.0f &&
            isfinite(config->vertical_kp) && config->vertical_kp >= 0.0f &&
            isfinite(config->vertical_ki) && config->vertical_ki >= 0.0f &&
            isfinite(config->vertical_kd) && config->vertical_kd >= 0.0f &&
@@ -492,6 +502,8 @@ void face_follow_controller_config_init(
         .yaw_pulse_ms_per_px = FACE_FOLLOW_DEFAULT_YAW_PULSE_MS_PER_PX,
         .yaw_pulse_max_ms = FACE_FOLLOW_DEFAULT_YAW_PULSE_MAX_MS,
         .yaw_right_pulse_scale = FACE_FOLLOW_DEFAULT_YAW_RIGHT_PULSE_SCALE,
+        .yaw_left_drive_scale = FACE_FOLLOW_DEFAULT_YAW_LEFT_DRIVE_SCALE,
+        .yaw_right_drive_scale = FACE_FOLLOW_DEFAULT_YAW_RIGHT_DRIVE_SCALE,
         .vertical_kp = FACE_FOLLOW_DEFAULT_VERTICAL_KP,
         .vertical_ki = FACE_FOLLOW_DEFAULT_VERTICAL_KI,
         .vertical_kd = FACE_FOLLOW_DEFAULT_VERTICAL_KD,

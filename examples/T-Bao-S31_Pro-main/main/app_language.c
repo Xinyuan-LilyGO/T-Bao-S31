@@ -117,7 +117,7 @@ static const language_entry_t s_common_text[] = {
     {"震惊", "Shocked"}, {"困惑", "Confused"}, {"眨眼", "Winking"},
     {"前进", "Forward"}, {"左转", "Turn left"}, {"右转", "Turn right"},
     {"后退", "Reverse"}, {"急停", "Emergency stop"}, {"转一圈", "Spin"},
-    {"回中心", "Reset pose"}, {"人脸跟随: 开", "Face follow: On"},
+    {"点头", "Nod"}, {"人脸跟随: 开", "Face follow: On"},
     {"人脸跟随: 关", "Face follow: Off"}, {"运动", "Motion"},
     {"不可用", "Unavailable"}, {"故障锁定", "Fault locked"},
     {"保护停车", "Failsafe stop"}, {"动作中", "Action running"},

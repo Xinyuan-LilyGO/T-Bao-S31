@@ -169,16 +169,17 @@ Endpoint* Endpoint::instance_=nullptr;
 portMUX_TYPE Endpoint::mux_=portMUX_INITIALIZER_UNLOCKED;
 uint64_t Endpoint::randomId() { uint64_t n; do { esp_fill_random(&n,sizeof(n)); } while(!n); return n; }
 
-esp_err_t Endpoint::begin(bool car,const Callbacks& cb) {
+esp_err_t Endpoint::begin(bool car,const Callbacks& cb,Profile profile) {
   if (ready_) return resumeRadio();
   if (instance_) return ESP_ERR_INVALID_STATE;
+  profile_=profile; car_=car; callbacks_=cb;
 #if ESP_IDF_VERSION_MAJOR >= 6
   // 幂等初始化；绝不释放其他 TLS/PSA 使用者共享的全局密码库状态。
   const psa_status_t cryptoStatus=psa_crypto_init();
   if(cryptoStatus!=PSA_SUCCESS)
     return cryptoStatus==PSA_ERROR_INSUFFICIENT_MEMORY ? ESP_ERR_NO_MEM : ESP_FAIL;
 #endif
-  car_=car; callbacks_=cb; boot_=randomId(); link_=randomId();
+  boot_=randomId(); link_=randomId();
   queueStorage_=static_cast<uint8_t*>(allocate(kQueueDepth*sizeof(Rx)));
   queueControl_=static_cast<StaticQueue_t*>(allocate(sizeof(StaticQueue_t),false));
   if (!queueStorage_ || !queueControl_) {
@@ -199,7 +200,7 @@ esp_err_t Endpoint::begin(bool car,const Callbacks& cb) {
   }
   channel_=firstChannel_;
   nvs_handle_t nvs;
-  if (nvs_open("petlink",NVS_READONLY,&nvs)==ESP_OK) {
+  if (nvs_open(bondNamespace(),NVS_READONLY,&nvs)==ESP_OK) {
     size_t n=sizeof(bond_);
     bound_=nvs_get_blob(nvs,"bond",&bond_,&n)==ESP_OK && n==sizeof(bond_) && bond_.version==1;
     nvs_close(nvs);
@@ -232,6 +233,50 @@ esp_err_t Endpoint::resumeRadio() {
   flushRx(); resetMacCache();
   return error;
 }
+esp_err_t Endpoint::shutdownRadio() {
+  if(!ready_) return ESP_OK;
+  if(!radioIdle()) return ESP_ERR_INVALID_STATE;
+  esp_now_unregister_recv_cb();
+  esp_now_unregister_send_cb();
+  esp_now_deinit();
+  if(instance_==this) instance_=nullptr;
+  if(queue_) vQueueDelete(queue_);
+  queue_=nullptr;
+  heap_caps_free(queueStorage_);
+  heap_caps_free(queueControl_);
+  queueStorage_=nullptr;
+  queueControl_=nullptr;
+  if(crypto_) endPair();
+  mbedtls_platform_zeroize(&bond_,sizeof(bond_));
+  mbedtls_platform_zeroize(sessionKey_,sizeof(sessionKey_));
+  resetMacCache();
+  ready_=false;
+  active_=false;
+  bound_=false;
+  connected_=false;
+  probing_=false;
+  pairing_=false;
+  closingUntil_=0;
+  commands_=0;
+  state_=Snapshot{};
+  portENTER_CRITICAL(&mux_); published_=Snapshot{}; portEXIT_CRITICAL(&mux_);
+  callbacks_=Callbacks{};
+  return ESP_OK;
+}
+esp_err_t Endpoint::selectProfile(Profile profile) {
+  if(!ready_) return begin(car_,callbacks_,profile);
+  if(!radioIdle()) return ESP_ERR_INVALID_STATE;
+  if(profile==profile_) return resumeRadio();
+  const bool car=car_;
+  const Callbacks callbacks=callbacks_;
+  const esp_err_t error=shutdownRadio();
+  if(error!=ESP_OK) return error;
+  // 清掉旧代次/令牌/队列；绑定 blob 布局不变，存储命名空间隔离。
+  portENTER_CRITICAL(&mux_);
+  *this=Endpoint();
+  portEXIT_CRITICAL(&mux_);
+  return begin(car,callbacks,profile);
+}
 void Endpoint::receive(const esp_now_recv_info_t* info,const uint8_t* data,int n) {
   Endpoint* self=instance_;
   if (!self || !info || !data || n<int(kHeader) || n>int(kMaxFrame)) return;
@@ -247,7 +292,11 @@ void Endpoint::receive(const esp_now_recv_info_t* info,const uint8_t* data,int n
     portENTER_CRITICAL(&mux_); ++self->callbackDrops_; portEXIT_CRITICAL(&mux_);
   }
 }
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5,5,0)
 void Endpoint::sent(const esp_now_send_info_t*,esp_now_send_status_t status) {
+#else
+void Endpoint::sent(const uint8_t*,esp_now_send_status_t status) {
+#endif
   Endpoint* self=instance_;
   if(self && status!=ESP_NOW_SEND_SUCCESS) {
     portENTER_CRITICAL(&mux_); ++self->callbackTxErrors_; portEXIT_CRITICAL(&mux_);
@@ -279,7 +328,7 @@ void Endpoint::send(Type type,const uint8_t* data,uint16_t length,bool broadcast
 }
 bool Endpoint::storeBond() {
   nvs_handle_t nvs;
-  if(nvs_open("petlink",NVS_READWRITE,&nvs)!=ESP_OK) return false;
+  if(nvs_open(bondNamespace(),NVS_READWRITE,&nvs)!=ESP_OK) return false;
   bond_.version=1;
   esp_err_t err=nvs_set_blob(nvs,"bond",&bond_,sizeof(bond_));
   if(err==ESP_OK) err=nvs_commit(nvs);
@@ -301,14 +350,14 @@ bool Endpoint::startPair(uint32_t now) {
   void* memory=allocate(sizeof(Crypto)); if(!memory) return false;
   crypto_=new(memory) Crypto();
   if(!crypto_->generate()) { endPair(); return false; }
-  esp_fill_random(crypto_->offer+65,16); crypto_->offer[81]=car_ ? 1 : 0;
+  esp_fill_random(crypto_->offer+65,16); crypto_->offer[81]=wireRole();
   localConfirmed_=remoteConfirmed_=false; pairId_=0;
   pairing_=true; pairUntil_=now+60000; lastTx_=now-250;
   state_.code=0; state_.error=ESP_OK; state_.unpair=UnpairState::None;
   state_.mismatch=false; state_.phase=Phase::Pairing; return true;
 }
 bool Endpoint::derive(const Rx& rx,const Packet& p) {
-  if(!crypto_ || p.length!=82 || p.data[81]!=(car_ ? 0 : 1)) return false;
+  if(!crypto_ || p.length!=82 || p.data[81]!=peerRole()) return false;
   if(crypto_->derived) return equal(rx.mac,bond_.mac,6) && equal(p.data,crypto_->remote,82);
   uint8_t secret[32]{},transcript[176]{},digest[32]{},keys[48]{};
   bool ok=crypto_->agree(p.data,secret);

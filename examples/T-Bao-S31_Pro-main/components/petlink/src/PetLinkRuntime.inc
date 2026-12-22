@@ -83,7 +83,7 @@ bool Endpoint::acceptSequence(Type type,uint32_t sequence) {
 }
 bool Endpoint::eraseBond() {
   nvs_handle_t nvs;
-  if(nvs_open("petlink",NVS_READWRITE,&nvs)!=ESP_OK) return false;
+  if(nvs_open(bondNamespace(),NVS_READWRITE,&nvs)!=ESP_OK) return false;
   const esp_err_t erased=nvs_erase_key(nvs,"bond");
   const bool ok=(erased==ESP_OK || erased==ESP_ERR_NVS_NOT_FOUND) && nvs_commit(nvs)==ESP_OK;
   nvs_close(nvs); return ok;
@@ -107,7 +107,7 @@ void Endpoint::requestForget(uint32_t now) {
   else finishForget(now,UnpairState::LocalOnly);
 }
 void Endpoint::interaction(uint8_t value,uint32_t now) {
-  if(value<1 || value>6 || lease_.token || held_ || !connected_ || lease_.locked) {
+  if(!validAction(value) || lease_.token || held_ || !connected_ || lease_.locked) {
     state_.eventResult=2; return;
   }
   if(car_ && callbacks_.event && !callbacks_.event(value)) { state_.eventResult=2; return; }
@@ -125,11 +125,11 @@ void Endpoint::interaction(uint8_t value,uint32_t now) {
   state_.eventResult=0; ++state_.eventRevision;
 }
 bool Endpoint::acceptInteraction(const Packet& p,uint32_t now) {
-  if(p.length!=16 || p.data[4]<1 || p.data[4]>6 || p.data[5]!=(car_ ? 0 : 1)) return false;
+  if(p.length!=16 || !validAction(p.data[4]) || p.data[5]!=(car_ ? 0 : 1)) return false;
   const uint32_t id=get32(p.data);
   const uint8_t origin=p.data[5];
   const int16_t age=int16_t(get16(p.data+10));
-  if(!id || age< -200 || age>6500) return false;
+  if(!id || age< -200 || age>6500 || (p.data[4]==7 && age>500)) return false;
   uint8_t ack[6]; put32(ack,id); ack[4]=origin; ack[5]=0;
   if(get32(p.data+12)!=sceneEpoch_) { send(Type::EventAck,ack,6); return false; }
   if(id==lastEvent_) { ack[5]=1; send(Type::EventAck,ack,6); return true; }
@@ -159,8 +159,14 @@ void Endpoint::handle(const Rx& rx,uint32_t now) {
     }
     return;
   }
+  const bool glassSpin=profile_==Profile::Glass && p.type==Type::Event && p.length==16 && p.data[4]==7;
   const uint32_t maxAge=(p.type==Type::Control || p.type==Type::Arm) ? kInputTimeout : 1200;
   if(elapsed(now,rx.received,maxAge)) { ++expiredRx_; return; }
+  // 发送侧事件年龄还必须加上本端排队时间，不能让旧转圈指令延迟起步。
+  if(glassSpin && (elapsed(now,rx.received,500) ||
+      int32_t(int16_t(get16(p.data+10)))+int32_t(now-rx.received)>500)) {
+    ++expiredRx_; return;
+  }
   if(p.type==Type::Offer) {
     const bool before=crypto_ && crypto_->derived;
     if(active_ && pairing_ && !p.authenticated && derive(rx,p) && !before)
@@ -241,13 +247,13 @@ void Endpoint::handle(const Rx& rx,uint32_t now) {
   if(!car_ && p.type==Type::LinkAck) {
     if(probing_ && p.length==8 && get64(p.data)==remoteBoot_ && acceptSequence(p.type,p.seq)) {
       established(now);
-      const uint8_t profile[4]={0,petStage_,petForm_,petNature_};
+      const uint8_t profile[4]={wireRole(),petStage_,petForm_,petNature_};
       send(Type::Heartbeat,profile,4); lastHeartbeat_=now;
     }
     return;
   }
   const bool profile=(p.type==Type::Heartbeat || p.type==Type::Pet) && p.length==4 &&
-    p.data[0]==(car_ ? 0 : 1) && p.data[1]<=6 && p.data[2]<=3 && p.data[3]<=3;
+    p.data[0]==peerRole() && p.data[1]<=6 && p.data[2]<=3 && p.data[3]<=3;
   const bool acceptedHeartbeat=car_ && probing_ && readyAcked_ && p.type==Type::Heartbeat && profile;
   if(acceptedHeartbeat) {
     if(!acceptSequence(p.type,p.seq)) return;
@@ -262,7 +268,7 @@ void Endpoint::handle(const Rx& rx,uint32_t now) {
   if(!acceptedHeartbeat && p.type!=Type::EventAck && !acceptSequence(p.type,p.seq)) return;
   lastRx_=now; state_.acknowledged=p.seq;
   if(p.type==Type::Heartbeat || p.type==Type::Pet) {
-    if(p.length==4 && p.data[0]==(car_ ? 0 : 1) && p.data[1]<=6 && p.data[2]<=3 && p.data[3]<=3) {
+    if(p.length==4 && p.data[0]==peerRole() && p.data[1]<=6 && p.data[2]<=3 && p.data[3]<=3) {
       state_.stage=p.data[1]; state_.form=p.data[2]; state_.nature=p.data[3];
     }
     return;
@@ -497,16 +503,16 @@ void Endpoint::poll() {
     send(Type::Release,release,4); lastRelease_=now; releasePending_=false;
   }
   if(petDirty_) {
-    const uint8_t profile[4]={uint8_t(car_ ? 1 : 0),petStage_,petForm_,petNature_};
+    const uint8_t profile[4]={wireRole(),petStage_,petForm_,petNature_};
     send(Type::Pet,profile,4); petDirty_=false; lastPet_=now;
   }
   if(elapsed(now,lastHeartbeat_,500)) {
-    const uint8_t profile[4]={uint8_t(car_ ? 1 : 0),petStage_,petForm_,petNature_};
+    const uint8_t profile[4]={wireRole(),petStage_,petForm_,petNature_};
     send(Type::Heartbeat,profile,4); lastHeartbeat_=now;
   }
   if(pendingEvent_ && elapsed(now,lastEventTx_,150)) {
     const int32_t age=int32_t(now-pendingStarted_);
-    if(age>6500) { pendingEvent_=0; state_.eventResult=2; }
+    if(age>(pendingEventValue_==7 ? 500 : 6500)) { pendingEvent_=0; state_.eventResult=2; }
     else {
       uint8_t event[16]; put32(event,pendingEvent_); event[4]=pendingEventValue_; event[5]=car_ ? 1 : 0;
       put32(event+6,pendingSeed_); put16(event+10,uint16_t(int16_t(age))); put32(event+12,pendingEpoch_);

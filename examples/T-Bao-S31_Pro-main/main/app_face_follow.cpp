@@ -665,7 +665,7 @@ static void face_follow_task(void *arg)
     ESP_LOGI(TAG,
              "yaw config: drive=%.2f (predicted %.2f) "
              "pulse=%u..%ums %.2fms/px band=%.2f release=%.2f "
-             "right-scale=%.2f "
+             "comp-scale=(right-pulse %.2f left-drive %.2f right-drive %.2f) "
              "pitch kp=%.1f ki=%.1f kd=%.1f correction<=%.1fus",
              controller_config.yaw_drive,
              controller_config.yaw_predicted_drive,
@@ -675,6 +675,8 @@ static void face_follow_task(void *arg)
              controller_config.yaw_deadband_ratio,
              controller_config.yaw_release_ratio,
              controller_config.yaw_right_pulse_scale,
+             controller_config.yaw_left_drive_scale,
+             controller_config.yaw_right_drive_scale,
              controller_config.vertical_kp, controller_config.vertical_ki,
              controller_config.vertical_kd,
              controller_config.max_servo_correction_us);
