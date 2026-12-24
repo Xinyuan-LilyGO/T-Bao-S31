@@ -53,6 +53,7 @@ esp_gatts_attr_db_t db[COUNT]={
  {{ESP_GATT_AUTO_RSP},{ESP_UUID_LEN_16,(uint8_t*)&ccc,ESP_GATT_PERM_READ|ESP_GATT_PERM_WRITE_ENCRYPTED,2,2,(uint8_t*)zero2}}
 };
 esp_gatt_if_t gif=ESP_GATT_IF_NONE; uint16_t handles[COUNT]{}, conn=0xffff; bool registered=false,open=false,attrs_ready=false,adv_started=false,notify=false,authorized=false; uint32_t last_control=0;
+bool controller_owned=false, bluedroid_owned=false, shutdown_requested=false, disconnect_requested=false;
 app_glass_ble_state_t state{};
 uint32_t now(){return uint32_t(esp_timer_get_time()/1000);}
 uint32_t get32(const uint8_t*p){return uint32_t(p[0])|uint32_t(p[1])<<8|uint32_t(p[2])<<16|uint32_t(p[3])<<24;}
@@ -91,6 +92,32 @@ void reset_link() {
     nod_mode = false;
     last_control = 0;
     last_state_notify = 0;
+}
+void shutdown_stack_locked() {
+    if (registered && gif != ESP_GATT_IF_NONE) {
+        const esp_err_t e = esp_ble_gatts_app_unregister(gif);
+        if (e != ESP_OK) ESP_LOGW("glass_ble", "GATT unregister failed: %s", esp_err_to_name(e));
+    }
+    registered = false;
+    attrs_ready = false;
+    adv_started = false;
+    gif = ESP_GATT_IF_NONE;
+    if (bluedroid_owned) {
+        if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED)
+            esp_bluedroid_disable();
+        if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_INITIALIZED)
+            esp_bluedroid_deinit();
+        bluedroid_owned = false;
+    }
+    if (controller_owned) {
+        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED)
+            esp_bt_controller_disable();
+        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED)
+            esp_bt_controller_deinit();
+        controller_owned = false;
+    }
+    shutdown_requested = false;
+    disconnect_requested = false;
 }
 void advertise(){
     if(!open || !attrs_ready || adv_started) return;
@@ -197,6 +224,7 @@ void gatts(esp_gatts_cb_event_t e, esp_gatt_if_t f, esp_ble_gatts_cb_param_t* p)
      if (p->disconnect.conn_id != conn) return;
      ESP_LOGI("glass_ble", "central disconnected, reason=%u", unsigned(p->disconnect.reason));
      conn = 0xffff;
+     disconnect_requested = false;
      reset_link();
      advertise();
      return;
@@ -319,8 +347,28 @@ void apply(const Control& frame, uint32_t age) {
 }
 void watchdog(void*) {
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
+        /* While the Glass page is closed, do not wake at the control cadence.
+         * The task remains allocated so reopening the page is cheap, but it
+         * becomes effectively dormant and no longer touches the BLE stack. */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(registered ? 20 : 1000));
         Guard guard;
+        if (!registered) continue;
+        if (shutdown_requested) {
+            if (adv_started) {
+                uint8_t instance = 0;
+                esp_ble_gap_ext_adv_stop(1, &instance);
+                adv_started = false;
+            }
+            if (conn != 0xffff) {
+                if (!disconnect_requested) {
+                    disconnect_requested = true;
+                    esp_ble_gatts_close(gif, conn);
+                }
+                continue;
+            }
+            shutdown_stack_locked();
+            continue;
+        }
         const auto t = now();
         if (authorized && t - last_control >= kTimeout) {
             stop(false);
@@ -337,12 +385,14 @@ void watchdog(void*) {
 }
 extern "C" esp_err_t app_glass_ble_init(void){
  if(registered)return ESP_OK;
+ shutdown_requested = false;
  esp_err_t e=ESP_OK;
  const auto bt_status=esp_bt_controller_get_status();
  if(bt_status==ESP_BT_CONTROLLER_STATUS_IDLE){
      esp_bt_controller_config_t cfg=BT_CONTROLLER_INIT_CONFIG_DEFAULT();
      e=esp_bt_controller_init(&cfg);
      if(e!=ESP_OK && e!=ESP_ERR_INVALID_STATE)return e;
+     controller_owned = true;
  }
  if(esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_INITED){
      e=esp_bt_controller_enable(ESP_BT_MODE_BTDM);
@@ -352,6 +402,7 @@ extern "C" esp_err_t app_glass_ble_init(void){
  if(bd_status==ESP_BLUEDROID_STATUS_UNINITIALIZED){
      e=esp_bluedroid_init();
      if(e!=ESP_OK && e!=ESP_ERR_INVALID_STATE)return e;
+     bluedroid_owned = true;
  }
  if(esp_bluedroid_get_status()==ESP_BLUEDROID_STATUS_INITIALIZED){
      e=esp_bluedroid_enable();
@@ -380,9 +431,16 @@ extern "C" esp_err_t app_glass_ble_init(void){
  return ESP_OK;
 }
 extern "C" esp_err_t app_glass_ble_open(void) {
-    if (!registered) return ESP_ERR_INVALID_STATE;
+    /* BLE is page-scoped: initialize the controller/GATT only when the Glass
+     * IMU driving page is entered. */
+    if (!registered) {
+        const esp_err_t init_ret = app_glass_ble_init();
+        if (init_ret != ESP_OK) return init_ret;
+    }
     Guard guard;
     if (open) return ESP_OK;
+    shutdown_requested = false;
+    disconnect_requested = false;
     state.error = motion_manager_glass_session(true);
     if (state.error != ESP_OK) return state.error;
     state.locked = false;
@@ -392,15 +450,17 @@ extern "C" esp_err_t app_glass_ble_open(void) {
 }
 extern "C" void app_glass_ble_close(void) {
     if (!registered) return;
-    Guard guard;
-    stop(true);
-    open = notify = false;
-    if (conn != 0xffff) esp_ble_gatts_close(gif, conn);
-    if (adv_started) {
-        uint8_t instance = 0;
-        esp_ble_gap_ext_adv_stop(1, &instance);
-        adv_started = false;
+    {
+        Guard guard;
+        stop(true);
+        open = notify = false;
+        shutdown_requested = true;
+        /* BLE API calls are deliberately deferred to the BLE worker. This
+         * function is called from an LVGL event/page-switch callback; closing
+         * GATT or deinitializing Bluedroid here can wait for a callback that
+         * needs the same mutex and freeze the UI task. */
     }
+    if (control_worker != nullptr) xTaskNotifyGive(control_worker);
 }
 extern "C" void app_glass_ble_set_nod_mode(bool enabled_mode) {
     if (!registered) return;

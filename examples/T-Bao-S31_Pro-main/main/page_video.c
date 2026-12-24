@@ -15,6 +15,8 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_xiaozhi_chat_display.h"
 #include "font_awesome_symbols.h"
 #include "lvgl.h"
@@ -501,6 +503,10 @@ esp_err_t page_video_on_enter(void)
     s_list = NULL;
     memset(s_rows, 0, sizeof(s_rows));
 
+    /* Directory traversal and decoder registration are not LVGL operations.
+     * Keep the renderer responsive while SD/FATFS or codec initialization is
+     * running during repeated page switches. */
+    lvgl_port_unlock();
     s_item_count = app_sdcard_scan_video(s_items, VIDEO_MAX_ITEMS);
     if (s_item_count > 1) {
         qsort(s_items, (size_t)s_item_count, sizeof(s_items[0]),
@@ -508,6 +514,10 @@ esp_err_t page_video_on_enter(void)
     }
 
     esp_err_t player_ret = app_video_player_init();
+    if (!lvgl_port_lock(1000)) {
+        ESP_LOGW(TAG, "could not reacquire LVGL lock after video init");
+        return ESP_ERR_TIMEOUT;
+    }
     if (player_ret != ESP_OK) {
         ESP_LOGW(TAG, "video decoder initialization failed: %s",
                  esp_err_to_name(player_ret));
@@ -579,7 +589,16 @@ esp_err_t page_video_on_enter(void)
 esp_err_t page_video_on_exit(void)
 {
     s_transitioning = true;
+
+    /* Stopping the decoder waits for its worker and can take up to several
+     * seconds. Release the LVGL lock while joining it, then reacquire before
+     * touching the panel or page state. */
+    lvgl_port_unlock();
     esp_err_t player_ret = app_video_player_stop();
+    while (!lvgl_port_lock(1000)) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
     esp_err_t display_ret =
         esp_xiaozhi_chat_display_set_video_visible(false);
     esp_err_t first_error = player_ret;

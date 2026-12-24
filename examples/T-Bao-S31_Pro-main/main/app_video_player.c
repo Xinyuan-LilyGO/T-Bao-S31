@@ -670,7 +670,7 @@ static void video_player_task(void *arg)
     s_player.task = NULL;
     xSemaphoreGive(s_player.lock);
     xSemaphoreGive(s_player.done);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 esp_err_t app_video_player_init(void)

@@ -53,7 +53,6 @@
 #include "app_language.h"
 #include "app_pairing_code.h"
 #include "app_memory.h"
-#include "app_glass_ble.h"
 
 #include "app_chat_history.h"
 #include "app_sfx.h"
@@ -3644,7 +3643,7 @@ static void xiaozhi_music_release_task(void *arg)
                  esp_err_to_name(ret));
     }
     s_music_release_pending = false;
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 esp_err_t esp_xiaozhi_chat_app_release_music_async(void)
@@ -3836,10 +3835,9 @@ esp_err_t esp_xiaozhi_chat_app(void)
         app_chat_history_init();
         ui_page_manager_init(s_pages, PAGE_MAX);
         ui_control_center_init();
-        esp_err_t glass_ble_ret = app_glass_ble_init();
-        if (glass_ble_ret != ESP_OK) {
-            ESP_LOGW(TAG, "Glass BLE unavailable: %s", esp_err_to_name(glass_ble_ret));
-        }
+        /* BLE is owned by the Glass IMU driving page. It is initialized when
+         * that page opens and shut down when the page exits, so idle UI/audio
+         * operation does not carry a resident BLE radio/GATT workload. */
         esp_err_t motion_ret = motion_behavior_init();
         if (motion_ret != ESP_OK) {
             ESP_LOGW(TAG, "Motion controls unavailable; UI and expressions continue: %s",

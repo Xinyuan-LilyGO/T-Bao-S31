@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -223,7 +224,7 @@ static void music_control_task(void *arg)
             if (done != NULL) {
                 xSemaphoreGive(done);
             }
-            vTaskDelete(NULL);
+            vTaskDeleteWithCaps(NULL);
             return;
         }
         default:

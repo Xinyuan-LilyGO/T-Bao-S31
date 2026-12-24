@@ -11,6 +11,9 @@
 #include "app_sfx.h"
 #include "actuator_control.h"
 #include "esp_xiaozhi_chat_display.h"
+#include "esp_lvgl_port.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "font_awesome_symbols.h"
 #include "lvgl.h"
 #include "motion_behavior.h"
@@ -155,7 +158,7 @@ static lv_obj_t *create_button(lv_obj_t *root, const char *text,
     }
     lv_obj_set_size(button, width, height);
     lv_obj_set_pos(button, x, y);
-    ui_page_style_button(button, color, 0x2A3942, 10);
+    ui_page_style_apple_button(button, color, 0xD1D1D6, 18);
     lv_obj_add_event_cb(button, callback, event_code, user_data);
 
     lv_obj_t *label = lv_label_create(button);
@@ -312,30 +315,42 @@ esp_err_t page_motion_on_enter(void)
     s_last_refresh_ms = 0;
 
     ui_page_style_root(root);
-    ui_page_make_back_button(root);
-    ui_page_make_header_image(root, &launcher_icon_motion, "移动", "手动驾驶");
-    create_button(root, app_language_text("校准", "Calib."),
-                  LV_HOR_RES - 76, 10, 64, 32, 0x31536C,
+    ui_page_style_apple_root(root);
+    lv_obj_t *back_button = ui_page_make_back_button(root);
+    ui_page_style_apple_back_button(back_button);
+    /* Apple header variant keeps the shared ui_page_make_header_image() contract. */
+    ui_page_make_header_image_apple(root, &launcher_icon_motion, "移动", "手动驾驶");
+    lv_obj_t *calibration_button = create_button(root, app_language_text("校准", "Calib."),
+                  LV_HOR_RES - 76, 10, 64, 32, 0xE5E5EA,
                   motion_calibration_cb, NULL, LV_EVENT_CLICKED);
+    if (calibration_button != NULL) {
+        lv_obj_set_style_text_color(lv_obj_get_child(calibration_button, 0),
+                                    lv_color_hex(0x1C1C1E), 0);
+    }
+
+    lv_obj_t *state_card = lv_obj_create(root);
+    lv_obj_set_size(state_card, LV_HOR_RES - 28, 58);
+    lv_obj_set_pos(state_card, 14, 54);
+    ui_page_style_apple_panel(state_card);
 
     s_status_label = lv_label_create(root);
     set_label_style(s_status_label, &font_puhui_16_4,
-                    lv_color_hex(0x65D6FF));
-    lv_obj_set_width(s_status_label, LV_HOR_RES - 70);
+                    lv_color_hex(0xF4F7F8));
+    lv_obj_set_width(s_status_label, LV_HOR_RES - 40);
     lv_obj_set_style_text_align(s_status_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, 55);
+    lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, 57);
 
     s_pose_label = lv_label_create(root);
     set_label_style(s_pose_label, &font_puhui_16_4,
-                    lv_color_hex(0xD5D9E0));
-    lv_obj_set_width(s_pose_label, LV_HOR_RES - 16);
-    lv_obj_align(s_pose_label, LV_ALIGN_TOP_MID, 0, 74);
+                    lv_color_hex(0xAEB4BC));
+    lv_obj_set_width(s_pose_label, LV_HOR_RES - 40);
+    lv_obj_align(s_pose_label, LV_ALIGN_TOP_MID, 0, 76);
 
     s_output_label = lv_label_create(root);
     set_label_style(s_output_label, &font_puhui_16_4,
-                    lv_color_hex(0xA7ADB8));
-    lv_obj_set_width(s_output_label, LV_HOR_RES - 16);
-    lv_obj_align(s_output_label, LV_ALIGN_TOP_MID, 0, 93);
+                    lv_color_hex(0xAEB4BC));
+    lv_obj_set_width(s_output_label, LV_HOR_RES - 40);
+    lv_obj_align(s_output_label, LV_ALIGN_TOP_MID, 0, 95);
 
     create_button(root, s_forward.label, 120, 116, 80, 36, 0x2094FA,
                   motion_direction_cb, (void *)&s_forward, LV_EVENT_ALL);
@@ -348,29 +363,33 @@ esp_err_t page_motion_on_enter(void)
     create_button(root, s_reverse.label, 120, 200, 80, 36, 0x2094FA,
                   motion_direction_cb, (void *)&s_reverse, LV_EVENT_ALL);
 
-    create_button(root, "转一圈", 45, 244, 105, 34, 0xAF52DE,
+    create_button(root, "转一圈", 45, 222, 105, 34, 0xAF52DE,
                   motion_spin_cb, NULL, LV_EVENT_CLICKED);
-    lv_obj_t *nod_button = create_button(root, "点头", 170, 244, 105, 34, 0x5A6575,
+    lv_obj_t *nod_button = create_button(root, "点头", 170, 222, 105, 34, 0xE5E5EA,
                                          motion_nod_cb, NULL, LV_EVENT_CLICKED);
+    if (nod_button != NULL) {
+        lv_obj_set_style_text_color(lv_obj_get_child(nod_button, 0),
+                                    lv_color_hex(0x1C1C1E), 0);
+    }
     s_nod_label = nod_button != NULL ? lv_obj_get_child(nod_button, 0) : NULL;
 
     s_servo_label = lv_label_create(root);
     set_label_style(s_servo_label, &font_puhui_16_4,
-                    lv_color_hex(0xD5D9E0));
+                    lv_color_hex(0xAEB4BC));
     lv_obj_set_width(s_servo_label, LV_HOR_RES - 90);
-    lv_obj_align(s_servo_label, LV_ALIGN_TOP_MID, 0, 282);
+    lv_obj_align(s_servo_label, LV_ALIGN_TOP_MID, 0, 263);
 
     s_servo_slider = lv_slider_create(root);
     lv_obj_set_size(s_servo_slider, LV_HOR_RES - 90, 16);
-    lv_obj_align(s_servo_slider, LV_ALIGN_TOP_MID, 0, 306);
+    lv_obj_align(s_servo_slider, LV_ALIGN_TOP_MID, 0, 282);
     lv_slider_set_range(s_servo_slider, ACTUATOR_SERVO_PULSE_MIN_US,
                         ACTUATOR_SERVO_PULSE_MAX_US);
     lv_slider_set_value(s_servo_slider, s_servo_pulse_us, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(s_servo_slider, lv_color_hex(0x30383E),
+    lv_obj_set_style_bg_color(s_servo_slider, lv_color_hex(0xD1D1D6),
                               LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_servo_slider, lv_color_hex(0xFFB26B),
+    lv_obj_set_style_bg_color(s_servo_slider, lv_color_hex(0x007AFF),
                               LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_servo_slider, lv_color_hex(0xFFF1E5),
+    lv_obj_set_style_bg_color(s_servo_slider, lv_color_hex(0xFFFFFF),
                               LV_PART_KNOB);
     lv_obj_add_event_cb(s_servo_slider, motion_servo_slider_cb,
                         LV_EVENT_VALUE_CHANGED, NULL);
@@ -381,11 +400,11 @@ esp_err_t page_motion_on_enter(void)
 
     s_notice_label = lv_label_create(root);
     set_label_style(s_notice_label, &font_puhui_16_4,
-                    lv_color_hex(0x8E8E93));
+                    lv_color_hex(0xAEB4BC));
     lv_obj_set_width(s_notice_label, LV_HOR_RES - 20);
-    lv_label_set_long_mode(s_notice_label, LV_LABEL_LONG_WRAP);
-    lv_obj_align(s_notice_label, LV_ALIGN_TOP_MID, 0, 338);
-    lv_label_set_text(s_notice_label, app_language_text("按住方向键移动 · 松开自动停车 · 滑动控制舵机", "Hold a direction key to move; release to stop · Slide to control the servo"));
+    lv_label_set_long_mode(s_notice_label, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_notice_label, LV_ALIGN_TOP_MID, 0, 302);
+    lv_label_set_text(s_notice_label, app_language_text("按住方向键移动 · 松开自动停车 · 滑动控制舵机", "Hold to move · release to stop · slide for servo"));
 
     refresh_motion_state();
     app_sfx_play(APP_SFX_PAGE);
@@ -398,7 +417,13 @@ esp_err_t page_motion_on_exit(void)
     s_manual_active = false;
     s_servo_active = false;
     motion_behavior_release_manual();
+    /* The actuator stop path performs I2C/LEDC work. Keep it off the LVGL
+     * critical section so repeated navigation cannot stall touch/rendering. */
+    lvgl_port_unlock();
     motion_manager_stop_all();
+    while (!lvgl_port_lock(1000)) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     s_status_label = NULL;
     s_pose_label = NULL;
     s_output_label = NULL;

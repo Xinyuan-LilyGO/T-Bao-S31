@@ -116,16 +116,25 @@ void run(void*) {
         const bool targetGlass=__atomic_load_n(&desiredGlass,__ATOMIC_ACQUIRE);
         if((cmd&2) || (opened && (!wanted || glassMode!=targetGlass))) {
             stop();
-            if(initialized) { endpoint->close(); endpoint->poll(); closing=true; }
+            if(initialized) {
+                /* Close the ESP-NOW endpoint once, then poll only while its
+                 * radio teardown is pending. The old code polled here and
+                 * again below, and continued polling forever after the page
+                 * had already exited. */
+                endpoint->close();
+                closing=true;
+            }
             opened=false;
             motion_manager_ring_session(false);
             motion_manager_glass_session(false);
             gated=false;
         }
-        if(initialized) endpoint->poll();
-        if(closing && endpoint->radioIdle()) {
-            closing=false;
-            wifi_petlink_leave();
+        if(closing) {
+            endpoint->poll();
+            if(endpoint->radioIdle()) {
+                closing=false;
+                wifi_petlink_leave();
+            }
         }
         if(wanted && !opened && !closing && int32_t(now-retryAt)>=0) {
             err=wifi_prepare_petlink();
@@ -157,8 +166,11 @@ void run(void*) {
             if(action && !(cmd&(2|16|32))) endpoint->event(action);
             endpoint->poll();
         }
-        if(!initialized) {
-            vTaskDelay(pdMS_TO_TICKS(10));
+        if(!opened) {
+            /* The PetLink page owns the ESP-NOW session. Once it exits, do
+             * not call endpoint->poll() or keep the radio path active; leave
+             * only this lightweight worker parked for a later page entry. */
+            vTaskDelayUntil(&wake,pdMS_TO_TICKS(50));
             continue;
         }
         auto snapshot=endpoint->snapshot();

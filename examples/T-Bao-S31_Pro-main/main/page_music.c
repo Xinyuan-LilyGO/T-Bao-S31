@@ -935,12 +935,22 @@ static lv_obj_t *make_icon_btn(lv_obj_t *parent, const char *icon,
 
 esp_err_t page_music_on_enter(void)
 {
-    music_settings_load();   /* refresh key/api from NVS (web-editable) */
     lv_obj_t *root = esp_xiaozhi_chat_display_page_root();
     if (root == NULL) {
         return ESP_FAIL;
     }
+
+    /* NVS and codec/power preparation can wait for flash, I2C, or an audio
+     * teardown worker. Never hold the LVGL port lock across that work: doing
+     * so makes a rapid page switch freeze the renderer until the audio path
+     * finishes. */
+    lvgl_port_unlock();
+    music_settings_load();   /* refresh key/api from NVS (web-editable) */
     esp_err_t audio_ret = esp_xiaozhi_chat_app_prepare_music();
+    if (!lvgl_port_lock(1000)) {
+        ESP_LOGW("MUSIC", "could not reacquire LVGL lock after audio prepare");
+        return ESP_ERR_TIMEOUT;
+    }
     if (audio_ret != ESP_OK) {
         ESP_LOGW("MUSIC", "Music output prepare failed: %s",
                  esp_err_to_name(audio_ret));
