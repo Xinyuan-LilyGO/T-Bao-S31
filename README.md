@@ -1,6 +1,6 @@
 # T-Bao-S31
 
-[中文说明](README_CN.md)
+[中文说明](README_CN.md) · [AI coding map](ai_coding_map_en.md)
 
 T-Bao-S31 is an ESP-IDF board project for the Espressif **ESP32-S31**. The
 repository contains board bring-up examples, production-oriented factory
@@ -140,6 +140,7 @@ using a replacement module.
 ├── .github/workflows/
 │   └── build-examples.yml       # ESP-IDF 6.1 CI build for every example
 ├── examples/
+│   ├── T-Bao-S31_Pro-main/     # Integrated firmware: Xiaozhi, touch, face following, motion
 │   ├── audio_test/              # ES8389 playback and ES7210 microphone checks
 │   ├── camera_display/          # OV2640/OV3660 capture and LCD display
 │   ├── charger_test/            # SGM41529 2S charger monitor
@@ -237,11 +238,10 @@ idf.py --preview --build-dir build_s31 set-target esp32s31
 idf.py --preview --build-dir build_s31 build
 ```
 
-Replace `display_touch_test` with any directory in `examples/`. Run `set-target`
-once for a fresh project; it resets the generated configuration, so save any
-intentional menuconfig changes first. The CI workflow
-performs the same build for every project using the `espressif/idf:release-v6.1`
-container.
+Replace `display_touch_test` with another standalone hardware example as needed.
+Run `set-target` only on first setup; it regenerates the configuration, so save
+intentional menuconfig changes first. The [Pro firmware](examples/T-Bao-S31_Pro-main/README.md)
+uses Board Manager and includes its own `sdkconfig`.
 
 ### 3. Flash and monitor
 

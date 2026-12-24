@@ -4,7 +4,7 @@
 
 > 当前状态：T-Bao S31 板级配置、摄像头/音频/显示驱动和应用功能已接入工程，代码可用于构建固件。
 
-[English README](README.md)
+[English README](README.md) · [小车 AI 编程地图](../../ai_coding_map_cn.md)
 
 ## 功能
 
@@ -60,25 +60,17 @@
 
 ```bash
 idf.py --version
-idf.py --list-targets | findstr esp32s31
+idf.py --preview --list-targets
 ```
 
 ## 构建与烧录
 
-在仓库根目录执行：
+在本工程目录 `examples/T-Bao-S31_Pro-main/` 执行。仓库已提供 `esp32s31` 的 `sdkconfig`，日常构建无需重置目标。改动板级 YAML 或从默认配置重建时，按[编程地图中的 Board Manager 步骤](../../ai_coding_map_cn.md#verify)操作。
 
 ```bash
-# 首次配置目标芯片
-idf.py set-target esp32s31
-
-# 可选：重新解析或拉取依赖
-idf.py reconfigure
-
-# 编译
-idf.py build
-
-# 烧录（如需指定串口，可追加 `-p COM12`）
-idf.py flash
+idf.py --preview build
+# 确认停车并断开电机动力后再烧录，串口按实际替换
+idf.py --preview -p COM12 flash monitor
 ```
 
 ### 首次配网与大模型配置
@@ -91,29 +83,13 @@ idf.py flash
 
 ### 运动校准
 
-进入“移动”，点击右上角“校准”。校准期间暂停其他运动来源，取消或离开页面会恢复原设置；点击保存后写入 NVS，重启仍有效，并统一应用于触摸、Web、小智和人脸跟随。
+在“移动 → 校准”中，当前[校准页面](main/page_motion_calibration.c)提供“舵机归零”。先确保舵机行程无阻挡，再点击圆按钮。程序请求最低脉宽 1100 µs，试位最多 3 秒。确认停止并释放 PWM 后再安装齿轮；释放后没有保持力。保存的配置写入 NVS。
 
-- **车轮方向**：支持分别反转电机 A/B、交换 A/B。针对“左变前、右变后、后变右、前变左”的情况，可选择“修正当前错向”，然后架空车轮，按住前/后/左/右验证后保存。单次试转最长 1.5 秒，松开或急停立即停止。
-- **舵机限位**：选择最低点/最高点、拖动滑条或 ±10 μs 微调时，会按当前实际脉宽平滑试位，最后一次调节后最多 3 秒自动释放 PWM；可随时点击“停止试位”。“按住试位”按钮仍为松开即停。端点可先独立试位，保存时才检查安全范围（1100～1900 μs）及至少 100 μs 的间距；允许最高点脉宽小于最低点，以适配反向安装。不要让舵机持续顶住机械限位；释放 PWM 后不再提供保持力。
+[轮向映射](main/motion_calibration.c)固定交换 A/B 并反转 A，B 的反向位可来自已有 NVS 配置。当前页面不提供轮向切换。请架空车轮验证四向，不要直接清空 NVS。
 
 ### 人脸跟随调参
 
-人脸跟随效果与静摩擦力有关，也会受到小车重量和桌面材质影响。如果跟随过程出现异常，可微调 [`main/face_follow_controller.c`](main/face_follow_controller.c) 第 26 行的默认参数：
-
-```c
-#define FACE_FOLLOW_DEFAULT_YAW_DRIVE 0.14f
-```
-
-建议围绕 `0.14f` 小幅调整；不确定参数含义时，可以先保留默认值或咨询 AI。
-
-板级 YAML（`boards/tbao_s31_board`）发生变化后，请重新执行：
-
-```bash
-idf.py gen-bmgr-config -b tbao_s31_board -c ./boards
-idf.py reconfigure
-idf.py build
-```
-
+先从 `FACE_FOLLOW` 日志判断是目标框抖动还是车身转向过冲。若需要调整转向力度，在 [`main/face_follow_controller.c`](main/face_follow_controller.c) 查找 `FACE_FOLLOW_DEFAULT_YAW_DRIVE`（当前 `0.18f`）。在相同地面和负载下每次只改一个参数，验证居中、左右转向和丢失目标停车。
 
 ## 内存诊断
 

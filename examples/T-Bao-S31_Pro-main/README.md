@@ -4,7 +4,7 @@ AI pet firmware for the **T-Bao S31 / ESP32-S31**. The project combines Xiaozhi 
 
 > Current status: the T-Bao S31 board configuration, camera/audio/display drivers, and application features are integrated. The code can be used to build the firmware.
 
-[中文说明](README_cn.md)
+[中文说明](README_cn.md) · [AI coding map](../../ai_coding_map_en.md)
 
 ## Features
 
@@ -60,25 +60,17 @@ Check the environment:
 
 ```bash
 idf.py --version
-idf.py --list-targets | findstr esp32s31
+idf.py --preview --list-targets
 ```
 
 ## Build and flash
 
-Run these commands from the repository root:
+Run these commands in `examples/T-Bao-S31_Pro-main/`. The checked-in `sdkconfig` already targets `esp32s31`. For board YAML changes or a clean build from defaults, follow the Board Manager branch of the [CI workflow](../../.github/workflows/build-examples.yml) in a temporary checkout.
 
 ```bash
-# Select the target on a fresh checkout
-idf.py set-target esp32s31
-
-# Optional: re-resolve or fetch dependencies
-idf.py reconfigure
-
-# Build
-idf.py build
-
-# Flash (append `-p COM12` when a specific port is needed)
-idf.py flash
+idf.py --preview build
+# Stop the car and disconnect motor power first. Replace COM12 with your port.
+idf.py --preview -p COM12 flash monitor
 ```
 
 ### First-time provisioning and model setup
@@ -91,28 +83,13 @@ After boot, say **你好小智** once. The device responds, but this first respo
 
 ### Motion calibration
 
-Open **移动** and tap **校准** in the upper-right corner. Other motion sources are paused during calibration. Canceling or leaving the page restores the previous configuration; tapping Save persists it in NVS across restarts and applies it to touch, Web, Xiaozhi, and face-follow control.
+The current [Motion → Calibration page](main/page_motion_calibration.c) offers **Servo MIN**. Check that the servo can move freely, then tap the circle. The preview requests 1100 µs for up to 3 seconds. Wait for motion to stop and PWM to be released before installing the gear. The servo has no holding torque after release. Saved settings persist in NVS.
 
-- **Wheel direction**: reverse motor A/B independently or swap A/B. The **修正当前错向** preset addresses left moving forward, right moving backward, backward turning right, and forward turning left. Raise the wheels, hold forward/back/left/right to verify the result, then save. Each wheel test is limited to 1.5 seconds; releasing the button or pressing STOP stops it immediately.
-- **Servo limits**: selecting the low/high endpoint, dragging the slider, or using ±10 μs fine adjustment smoothly previews the current physical pulse. PWM is released within at most 3 seconds after the last adjustment; **停止试位** ends the preview immediately. **按住试位** also stops on release. Endpoints can be previewed independently; Save checks that both are within 1100–1900 μs and at least 100 μs apart. The high endpoint may have a smaller pulse width than the low endpoint for reversed installations. Do not hold the servo against a mechanical limit; releasing PWM removes holding torque.
+[Wheel mapping](main/motion_calibration.c) swaps A/B and reverses A. B reversal can come from existing NVS settings. The current page has no wheel-direction switches. Verify all four directions with the wheels raised; do not erase NVS to change direction.
 
 ### Face-follow tuning
 
-Face-follow behavior depends on static friction, vehicle weight, and the surface material. If tracking is unstable, adjust the default value at line 26 of [`main/face_follow_controller.c`](main/face_follow_controller.c):
-
-```c
-#define FACE_FOLLOW_DEFAULT_YAW_DRIVE 0.14f
-```
-
-Make small changes around `0.14f`; keep the default or consult an AI assistant when unsure about the parameter.
-
-After changing files under `boards/tbao_s31_board`, run:
-
-```bash
-idf.py gen-bmgr-config -b tbao_s31_board -c ./boards
-idf.py reconfigure
-idf.py build
-```
+Use `FACE_FOLLOW` logs to distinguish detection jitter from steering overshoot. To tune steering effort, find `FACE_FOLLOW_DEFAULT_YAW_DRIVE` (currently `0.18f`) in [`main/face_follow_controller.c`](main/face_follow_controller.c). Change one parameter at a time on the same surface and load. Check centering, both turns and stopping on target loss.
 
 ## Memory diagnostics
 
