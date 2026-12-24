@@ -1,6 +1,6 @@
 # T-Bao-S31
 
-[English README](README.md)
+[English README](README.md) · [小车 AI 编程地图：选固件、找代码、避坑](ai_coding_map_cn.md)
 
 T-Bao-S31 是一个面向乐鑫 **ESP32-S31** 的 ESP-IDF 板级工程，包含显示、
 摄像头、音频、充电、TF 卡、Wi-Fi、I2C、电机和舵机等硬件验证示例，以及
@@ -133,6 +133,7 @@ XL9555 端口位是连续编号：P00–P07 对应 bit 0–7，P10–P17 对应 
 ├── .github/workflows/
 │   └── build-examples.yml       # 使用 ESP-IDF 6.1 编译所有示例
 ├── examples/
+│   ├── T-Bao-S31_Pro-main/     # 整车固件：小智、触屏、跟随和多源运动控制
 │   ├── audio_test/              # ES8389 播放和 ES7210 麦克风测试
 │   ├── camera_display/          # OV2640/OV3660 采集并显示到 LCD
 │   ├── charger_test/            # SGM41529 双节充电监测
@@ -221,10 +222,9 @@ idf.py --preview --build-dir build_s31 set-target esp32s31
 idf.py --preview --build-dir build_s31 build
 ```
 
-将 `display_touch_test` 换成 `examples/` 下的其他目录即可。全新工程只需
-执行一次 `set-target`；它会重新生成配置，因此应先保存有意修改过的
-`menuconfig`。CI 工作流使用
-`espressif/idf:release-v6.1` 容器对所有工程执行同样的编译。
+其他独立硬件示例可替换上面的 `display_touch_test`。全新工程只需执行一次
+`set-target`；它会重新生成配置，先保存有意修改的 `menuconfig`。
+**Pro 整车固件**已有 `sdkconfig`，使用 Board Manager，请按[整车构建步骤](ai_coding_map_cn.md#verify)操作。
 
 ### 3. 烧录和串口监视
 
