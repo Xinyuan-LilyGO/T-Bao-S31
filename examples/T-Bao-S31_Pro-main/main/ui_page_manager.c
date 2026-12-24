@@ -46,6 +46,7 @@ static void tick_timer_cb(void *arg)
 /* Persistent page indicator (dots) drawn on the LVGL screen, independent of the
  * page root so it survives page-root clears. */
 static lv_obj_t *s_indicator = NULL;
+static volatile bool s_gesture_async_pending = false;
 
 typedef struct {
     ui_gesture_t gesture;
@@ -277,6 +278,10 @@ esp_err_t ui_page_manager_switch(ui_page_id_t id)
      * lock; when called from the app task at startup we lock here. The lock is
      * recursive, so nesting is safe. */
     bool locked = lvgl_port_lock(1000);
+    if (!locked) {
+        ESP_LOGW(TAG, "page switch could not acquire LVGL lock");
+        return ESP_ERR_TIMEOUT;
+    }
 
     hide_face_follow_guard_popup();
 
@@ -321,6 +326,10 @@ esp_err_t ui_page_manager_reload_current(void)
         return ESP_ERR_INVALID_STATE;
     }
     bool locked = lvgl_port_lock(1000);
+    if (!locked) {
+        ESP_LOGW(TAG, "page reload could not acquire LVGL lock");
+        return ESP_ERR_TIMEOUT;
+    }
     if (s_pages[s_cur]->on_exit) {
         s_pages[s_cur]->on_exit();
     }
@@ -425,6 +434,7 @@ static void dispatch_gesture_now(ui_gesture_t g, int x, int y)
 static void dispatch_gesture_async(void *arg)
 {
     pending_gesture_t *pending = (pending_gesture_t *)arg;
+    s_gesture_async_pending = false;
     if (pending == NULL) {
         return;
     }
@@ -467,6 +477,14 @@ void ui_page_manager_dispatch_gesture(ui_gesture_t g, int x, int y)
         return;
     }
 
+    /* Keep only one LVGL handoff in flight. A rapid swipe sequence otherwise
+     * queues several full page rebuilds and the UI appears to lag behind the
+     * finger long after the user has stopped. */
+    if (s_gesture_async_pending) {
+        lvgl_port_unlock();
+        return;
+    }
+
     pending_gesture_t *pending = malloc(sizeof(*pending));
     if (pending == NULL) {
         ESP_LOGW(TAG, "dropping gesture: no memory for LVGL handoff");
@@ -477,7 +495,9 @@ void ui_page_manager_dispatch_gesture(ui_gesture_t g, int x, int y)
     pending->x = x;
     pending->y = y;
 
+    s_gesture_async_pending = true;
     if (lv_async_call(dispatch_gesture_async, pending) != LV_RESULT_OK) {
+        s_gesture_async_pending = false;
         free(pending);
         ESP_LOGW(TAG, "dropping gesture: LVGL async handoff failed");
         lvgl_port_unlock();

@@ -3,6 +3,7 @@
  */
 #include "ui_page_style.h"
 
+#include <stdbool.h>
 #include "font_awesome_symbols.h"
 #include "app_language.h"
 
@@ -39,12 +40,73 @@ void ui_page_style_root(lv_obj_t *root)
     lv_obj_set_layout(root, LV_LAYOUT_NONE);
 }
 
+void ui_page_style_apple_root(lv_obj_t *root)
+{
+    if (root == NULL) {
+        return;
+    }
+
+    /* Keep the device's dark canvas while using Apple-style spacing, type and
+     * rounded controls on top of it. */
+    lv_obj_set_style_bg_color(root, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_text_color(root, lv_color_hex(0xF4F7F8), LV_PART_MAIN);
+    lv_obj_set_style_border_width(root, 0, 0);
+    lv_obj_set_style_radius(root, 0, 0);
+    lv_obj_set_style_pad_all(root, 0, 0);
+    lv_obj_set_layout(root, LV_LAYOUT_NONE);
+}
+
+void ui_page_style_apple_panel(lv_obj_t *obj)
+{
+    if (obj == NULL) {
+        return;
+    }
+
+    lv_obj_set_style_bg_color(obj, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(obj, 18, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_shadow_width(obj, 8, 0);
+    lv_obj_set_style_shadow_opa(obj, LV_OPA_20, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+}
+
+void ui_page_style_apple_button(lv_obj_t *obj,
+                                uint32_t color,
+                                uint32_t pressed_color,
+                                uint16_t radius)
+{
+    if (obj == NULL) {
+        return;
+    }
+
+    lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(pressed_color), LV_STATE_PRESSED);
+    lv_obj_set_style_radius(obj, radius, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_shadow_width(obj, 5, 0);
+    lv_obj_set_style_shadow_opa(obj, LV_OPA_20, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+}
+
+void ui_page_style_apple_back_button(lv_obj_t *obj)
+{
+    if (obj == NULL) {
+        return;
+    }
+
+    ui_page_style_apple_button(obj, 0xE5E5EA, 0xD1D1D6, 17);
+}
+
 static lv_obj_t *make_header(lv_obj_t *root,
                              const char *icon,
                              const lv_image_dsc_t *image,
                              const char *title,
                              const char *subtitle,
-                             uint32_t accent)
+                             uint32_t accent,
+                             bool apple)
 {
     if (root == NULL) {
         return NULL;
@@ -111,7 +173,8 @@ static lv_obj_t *make_header(lv_obj_t *root,
         lv_obj_set_height(title_label, 24);
         lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(title_label, &font_puhui_20_4, 0);
-        lv_obj_set_style_text_color(title_label, lv_color_hex(UI_PAGE_TEXT), 0);
+        lv_obj_set_style_text_color(title_label,
+                                     lv_color_hex(apple ? 0xF4F7F8 : UI_PAGE_TEXT), 0);
     }
 
     if (subtitle != NULL && subtitle[0] != '\0') {
@@ -122,7 +185,8 @@ static lv_obj_t *make_header(lv_obj_t *root,
             lv_obj_set_height(subtitle_label, 20);
             lv_label_set_long_mode(subtitle_label, LV_LABEL_LONG_DOT);
             lv_obj_set_style_text_font(subtitle_label, &font_puhui_16_4, 0);
-            lv_obj_set_style_text_color(subtitle_label, lv_color_hex(UI_PAGE_MUTED), 0);
+            lv_obj_set_style_text_color(subtitle_label,
+                                         lv_color_hex(apple ? 0x8C9AA3 : UI_PAGE_MUTED), 0);
         }
     }
 
@@ -135,7 +199,7 @@ lv_obj_t *ui_page_make_header(lv_obj_t *root,
                                const char *subtitle,
                                uint32_t accent)
 {
-    return make_header(root, icon, NULL, title, subtitle, accent);
+    return make_header(root, icon, NULL, title, subtitle, accent, false);
 }
 
 lv_obj_t *ui_page_make_header_image(lv_obj_t *root,
@@ -143,7 +207,15 @@ lv_obj_t *ui_page_make_header_image(lv_obj_t *root,
                                     const char *title,
                                     const char *subtitle)
 {
-    return make_header(root, NULL, image, title, subtitle, 0);
+    return make_header(root, NULL, image, title, subtitle, 0, false);
+}
+
+lv_obj_t *ui_page_make_header_image_apple(lv_obj_t *root,
+                                          const lv_image_dsc_t *image,
+                                          const char *title,
+                                          const char *subtitle)
+{
+    return make_header(root, NULL, image, title, subtitle, 0, true);
 }
 
 void ui_page_style_panel(lv_obj_t *obj)

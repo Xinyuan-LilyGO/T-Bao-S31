@@ -533,7 +533,7 @@ static void follow_heartbeat_task(void *arg)
     if (s_heartbeat_exit_sem != NULL) {
         xSemaphoreGive(s_heartbeat_exit_sem);
     }
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 /* esp-dl overrides dl::module::Module::operator new() to call
@@ -594,7 +594,7 @@ static void face_follow_task(void *arg)
     if (rgb_buffer == NULL) {
         ESP_LOGE(TAG, "RGB565 buffer allocation failed");
         finish_inference_task(true, ESP_ERR_NO_MEM);
-        vTaskDelete(NULL);
+        vTaskDeleteWithCaps(NULL);
         return;
     }
 
@@ -626,7 +626,7 @@ static void face_follow_task(void *arg)
             delete detector;
             heap_caps_free(rgb_buffer);
             finish_inference_task(true, ESP_ERR_NOT_FOUND);
-            vTaskDelete(NULL);
+            vTaskDeleteWithCaps(NULL);
             return;
         }
         /* Both MSRMNP stages default to a 0.5 score threshold, which drops the
@@ -796,7 +796,7 @@ static void face_follow_task(void *arg)
     heap_caps_free(rgb_buffer);
     /* s_detector is intentionally kept alive for the next face-follow session. */
     finish_inference_task(false, ESP_OK);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 esp_err_t app_face_follow_init(void)

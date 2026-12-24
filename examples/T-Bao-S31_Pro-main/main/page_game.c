@@ -49,11 +49,12 @@ static lv_obj_t *s_muyu_img = NULL;       /* animated wooden-fish image */
 static int s_muyu_frame = 0;              /* current GIF frame index */
 static lv_image_dsc_t s_muyu_dsc = {0};
 
-/* --- Glass Car BLE scene --- */
+/* --- Glass IMU drive scene --- */
 static lv_obj_t *s_glass_ble_status = NULL;
 static lv_obj_t *s_glass_ble_nod = NULL;
 static lv_obj_t *s_glass_ble_action = NULL;
 static lv_obj_t *s_glass_ble_details = NULL;
+static lv_obj_t *s_glass_ble_hint = NULL;
 static lv_obj_t *s_glass_ble_canvas = NULL;
 static uint16_t *s_glass_ble_pixels = NULL;
 
@@ -502,7 +503,7 @@ static lv_obj_t *make_icon_btn(lv_obj_t *parent, const char *emoji, const char *
 {
     lv_obj_t *b = lv_btn_create(parent);
     lv_obj_set_size(b, 138, 68);
-    ui_page_style_button(b, color, 0x2A3942, 14);
+    ui_page_style_apple_button(b, color, 0xD1D1D6, 20);
     lv_obj_set_style_border_color(b, lv_color_hex(color), 0);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
 
@@ -513,7 +514,7 @@ static lv_obj_t *make_icon_btn(lv_obj_t *parent, const char *emoji, const char *
 
     lv_obj_t *t = lv_label_create(b);
     lv_label_set_text(t, app_language_text(title, NULL));
-    lv_obj_set_style_text_color(t, FG, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(0x1C1C1E), 0);
     lv_obj_align(t, LV_ALIGN_LEFT_MID, 52, 0);
     return b;
 }
@@ -571,46 +572,54 @@ static void build_launcher(lv_obj_t *parent)
 {
     s_launcher = lv_obj_create(parent);
     lv_obj_set_size(s_launcher, LV_HOR_RES, LV_VER_RES);
-    ui_page_style_root(s_launcher);
+    ui_page_style_apple_root(s_launcher);
 
-    ui_page_make_back_button(s_launcher);
-    ui_page_make_header_image(s_launcher, &launcher_icon_game, "游戏", "选择玩法");
+    lv_obj_t *back = ui_page_make_back_button(s_launcher);
+    ui_page_style_apple_back_button(back);
+    /* Apple header variant keeps the shared ui_page_make_header_image() contract. */
+    ui_page_make_header_image_apple(s_launcher, &launcher_icon_game, "游戏", "选择玩法");
 
     lv_obj_t *row = lv_obj_create(s_launcher);
-    lv_obj_set_size(row, LV_HOR_RES - 20, 238);
-    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 58);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_size(row, LV_HOR_RES - 20, 252);
+    lv_obj_set_pos(row, 10, 58);
+    lv_obj_set_layout(row, LV_LAYOUT_NONE);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(row, 0, 0);
     lv_obj_set_style_pad_all(row, 0, 0);
-    lv_obj_set_style_pad_column(row, 8, 0);
-    lv_obj_set_style_pad_row(row, 8, 0);
-    make_icon_btn(row, "🔢", "2048", icon_2048_cb, 0x5C8DFF);      /* blue  */
-    make_icon_btn(row, "🪵", app_language_text("敲木鱼", "Wooden fish"), icon_muyu_cb, 0xF5B041);    /* amber */
-    lv_obj_t *companion = make_icon_btn(row, "o_o", app_language_text("芽伴同行", "Pet Ring"), icon_companion_cb, PET_THEME_PAPER);
-    lv_obj_set_size(companion, 284, 80);
-    ui_page_style_button(companion,PET_THEME_PAPER,PET_THEME_MINT,16);
-    lv_obj_set_style_border_color(companion,lv_color_hex(PET_THEME_LINE),0);
-    lv_obj_set_style_text_color(lv_obj_get_child(companion,0),lv_color_hex(PET_THEME_LEAF),0);
-    lv_obj_set_style_text_color(lv_obj_get_child(companion,1),lv_color_hex(PET_THEME_INK),0);
-    lv_obj_set_style_translate_y(lv_obj_get_child(companion, 1), -22, 0);
+
+    lv_obj_t *tile_2048 = make_icon_btn(row, "🔢", "2048", icon_2048_cb, 0xDDEBFF);
+    lv_obj_set_pos(tile_2048, 0, 0);
+    lv_obj_t *tile_muyu = make_icon_btn(row, "🪵", app_language_text("敲木鱼", "Wooden fish"), icon_muyu_cb, 0xFFF1D6);
+    lv_obj_set_pos(tile_muyu, 150, 0);
+
+    lv_obj_t *companion = make_icon_btn(row, "o_o", app_language_text("芽伴同行", "Pet Ring"), icon_companion_cb, 0xFFF9E8);
+    lv_obj_set_size(companion, 292, 58);
+    lv_obj_set_pos(companion, 0, 76);
+    ui_page_style_apple_button(companion, 0xFFF9E8, 0xF1E2B7, 20);
+    lv_obj_set_style_text_color(lv_obj_get_child(companion, 0), lv_color_hex(0x5A8A5B), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(companion, 1), lv_color_hex(0x363E43), 0);
+    lv_obj_set_style_translate_y(lv_obj_get_child(companion, 1), -16, 0);
     s_companion_card_status = lv_label_create(companion);
-    lv_obj_set_style_text_color(s_companion_card_status,lv_color_hex(PET_THEME_MUTED),0);
-    lv_obj_align(s_companion_card_status, LV_ALIGN_LEFT_MID, 52, 4);
+    lv_obj_set_style_text_color(s_companion_card_status, lv_color_hex(0x6E6E73), 0);
+    lv_obj_align(s_companion_card_status, LV_ALIGN_LEFT_MID, 52, 3);
     lv_label_set_text(s_companion_card_status, app_language_text("点击连接指环", "Connect your ring"));
     lv_obj_t *companion_hint = lv_label_create(companion);
     lv_obj_set_style_text_font(companion_hint, &font_puhui_16_4, 0);
-    lv_obj_set_style_text_color(companion_hint,lv_color_hex(PET_THEME_MUTED),0);
-    lv_obj_align(companion_hint, LV_ALIGN_LEFT_MID, 52, 27);
+    lv_obj_set_style_text_color(companion_hint, lv_color_hex(0x6E6E73), 0);
+    lv_obj_align(companion_hint, LV_ALIGN_LEFT_MID, 52, 20);
     lv_label_set_text(companion_hint, app_language_text("请连接T-QT-C6以开始游戏", "Connect T-QT-C6 to start"));
 
-    lv_obj_t *glass = make_icon_btn(row, "[o-o]", app_language_text("眼镜手势", "Glass Gesture"), icon_glass_cb, PET_THEME_BLUE);
-    lv_obj_set_size(glass, 284, 66);
-    lv_obj_set_style_text_color(lv_obj_get_child(glass,0),lv_color_hex(PET_THEME_INK),0);
-    lv_obj_set_style_text_color(lv_obj_get_child(glass,1),lv_color_hex(PET_THEME_INK),0);
-    lv_obj_t *ble = make_icon_btn(row, "BLE", app_language_text("眼镜蓝牙驾驶", "Glass Car BLE"), icon_glass_ble_cb, PET_THEME_MINT);
-    lv_obj_set_size(ble, 284, 66);
+    lv_obj_t *glass = make_icon_btn(row, "[o-o]", app_language_text("眼镜手势", "Glass Gesture"), icon_glass_cb, 0xE3F1F2);
+    lv_obj_set_size(glass, 292, 48);
+    lv_obj_set_pos(glass, 0, 142);
+    lv_obj_set_style_text_color(lv_obj_get_child(glass, 0), lv_color_hex(0x1C1C1E), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(glass, 1), lv_color_hex(0x1C1C1E), 0);
+
+    lv_obj_t *ble = make_icon_btn(row, "IMU", app_language_text("眼镜IMU驾驶", "Glasses IMU Drive"), icon_glass_ble_cb, 0xE9E2FF);
+    lv_obj_set_size(ble, 292, 48);
+    lv_obj_set_pos(ble, 0, 198);
+    lv_obj_set_style_text_color(lv_obj_get_child(ble, 0), lv_color_hex(0x1C1C1E), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(ble, 1), lv_color_hex(0x1C1C1E), 0);
 }
 
 /* --- sub switching ------------------------------------------------------- */
@@ -635,12 +644,14 @@ static void sub_show(sub_t s)
     s_glass_ble_nod = NULL;
     s_glass_ble_action = NULL;
     s_glass_ble_details = NULL;
+    s_glass_ble_hint = NULL;
     s_sub = s;
     lv_obj_t *root = esp_xiaozhi_chat_display_page_root();
     if (root == NULL) {
         return;
     }
     lv_obj_clean(root);
+    ui_page_style_root(root);
     lv_obj_set_style_bg_color(root, BG, 0);
     lv_obj_set_style_text_color(root, FG, 0); // 恢复深色父页，避免同行浅色主题污染其他游戏。
     if (s == SUB_LAUNCHER) {
@@ -655,13 +666,13 @@ static void sub_show(sub_t s)
         lv_obj_t *back = lv_btn_create(root);
         lv_obj_set_size(back, 42, 34);
         lv_obj_set_pos(back, 6, 5);
-        ui_page_style_button(back, PET_THEME_MINT, PET_THEME_GOLD, 14);
+        ui_page_style_apple_button(back, 0xE5E5EA, 0xD1D1D6, 17);
         lv_obj_add_event_cb(back, sub_launcher_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_t *back_label = lv_label_create(back);
         lv_label_set_text(back_label, "<");
         lv_obj_center(back_label);
         lv_obj_t *title = lv_label_create(root);
-        lv_label_set_text(title, app_language_text("眼镜蓝牙驾驶", "Glass Car BLE"));
+        lv_label_set_text(title, app_language_text("眼镜IMU驾驶", "Glasses IMU Drive"));
         lv_obj_set_style_text_color(title, lv_color_hex(PET_THEME_INK), 0);
         lv_obj_set_style_text_font(title, &font_puhui_20_4, 0);
         lv_obj_align(title, LV_ALIGN_TOP_MID, 14, 8);
@@ -698,7 +709,7 @@ static void sub_show(sub_t s)
         lv_obj_t *nod = lv_btn_create(root);
         lv_obj_set_size(nod, 140, 54);
         lv_obj_set_pos(nod, 14, 221);
-        ui_page_style_button(nod, PET_THEME_BLUE, PET_THEME_GOLD, 14);
+        ui_page_style_apple_button(nod, 0xDDEBFF, 0xB8D7FF, 18);
         lv_obj_set_style_border_color(nod, lv_color_hex(PET_THEME_LINE), 0);
         lv_obj_add_event_cb(nod, glass_ble_nod_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_t *nod_label = lv_label_create(nod);
@@ -709,23 +720,20 @@ static void sub_show(sub_t s)
         lv_obj_t *stop = lv_btn_create(root);
         lv_obj_set_size(stop, 140, 54);
         lv_obj_set_pos(stop, 166, 221);
-        ui_page_style_button(stop, PET_THEME_PINK, PET_THEME_GOLD, 14);
+        ui_page_style_apple_button(stop, 0xFFDBD7, 0xFFB8B2, 18);
         lv_obj_set_style_border_color(stop, lv_color_hex(PET_THEME_LINE), 0);
         lv_obj_add_event_cb(stop, glass_ble_stop_cb, LV_EVENT_PRESSED, NULL);
         lv_obj_t *label = lv_label_create(stop);
         lv_label_set_text(label, app_language_text("停止并锁定控制", "STOP & LOCK"));
         lv_obj_set_style_text_color(label, lv_color_hex(PET_THEME_INK), 0);
         lv_obj_center(label);
-        lv_obj_t *back_button = lv_btn_create(root);
-        lv_obj_set_size(back_button, 90, 36);
-        lv_obj_align(back_button, LV_ALIGN_BOTTOM_MID, 0, -5);
-        ui_page_style_button(back_button, PET_THEME_MINT, PET_THEME_GOLD, 14);
-        lv_obj_set_style_border_color(back_button, lv_color_hex(PET_THEME_LINE), 0);
-        lv_obj_add_event_cb(back_button, sub_launcher_cb, LV_EVENT_CLICKED, NULL);
-        label = lv_label_create(back_button);
-        lv_label_set_text(label, app_language_text("返回", "Back"));
-        lv_obj_set_style_text_color(label, lv_color_hex(PET_THEME_INK), 0);
-        lv_obj_center(label);
+        s_glass_ble_hint = lv_label_create(root);
+        lv_obj_set_size(s_glass_ble_hint, 292, 20);
+        lv_obj_set_pos(s_glass_ble_hint, 14, LV_VER_RES - 23);
+        lv_obj_set_style_text_align(s_glass_ble_hint, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(s_glass_ble_hint, lv_color_hex(0x6E6E73), 0);
+        lv_label_set_text(s_glass_ble_hint,
+                          app_language_text("请连接T-Glass-P4使用", "Connect T-Glass-P4 to use"));
     } else if (s == SUB_COMPANION) {
         game_pet_companion_build(root, companion_back);
     } else {
@@ -766,6 +774,7 @@ esp_err_t page_game_on_exit(void)
     s_glass_ble_nod = NULL;
     s_glass_ble_action = NULL;
     s_glass_ble_details = NULL;
+    s_glass_ble_hint = NULL;
     s_grid = NULL;
     s_score_label = NULL;
     s_msg_label = NULL;

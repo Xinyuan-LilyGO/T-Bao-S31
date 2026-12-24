@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
@@ -110,7 +111,7 @@ static void guard_task(void *arg)
         ESP_LOGE(TAG, "guard output buffer allocation failed");
         s_exited = true;
         s_task = NULL;
-        vTaskDelete(NULL);
+        vTaskDeleteWithCaps(NULL);
         return;
     }
 
@@ -143,7 +144,7 @@ static void guard_task(void *arg)
     xSemaphoreGive(s_mutex);
     s_exited = true;
     s_task = NULL;
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 esp_err_t app_guard_mode_start(void)

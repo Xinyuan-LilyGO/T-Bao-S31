@@ -695,7 +695,11 @@ esp_err_t page_face_follow_on_enter(void)
         return ESP_ERR_NO_MEM;
     }
 
+    lvgl_port_unlock();
     ret = app_face_follow_start();
+    while (!lvgl_port_lock(1000)) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     ESP_LOGI(TAG, "auto-start face follow: %s preview_generation=%u",
              esp_err_to_name(ret), (unsigned)generation);
     if (ret != ESP_OK) {
@@ -712,12 +716,18 @@ esp_err_t page_face_follow_on_exit(void)
         ESP_LOGI(TAG, "exit page: keeping background face follow enabled");
     } else {
         ESP_LOGI(TAG, "exit page: stopping follow and parking vehicle");
+        /* Inference shutdown waits for the detector task. Do not hold LVGL
+         * while joining it or stopping the actuator worker. */
+        lvgl_port_unlock();
         esp_err_t ret = app_face_follow_stop();
         if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
             ESP_LOGW(TAG, "stop face follow on exit failed: %s",
                      esp_err_to_name(ret));
         }
         motion_manager_stop_all();
+        while (!lvgl_port_lock(1000)) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
     }
 
     ++s_preview_generation;

@@ -230,7 +230,13 @@ esp_err_t page_camera_on_enter(void)
 
     build_preview();
     app_activity_camera_acquire(APP_ACT_CAMERA_PAGE);
+    /* HTTPD shutdown/startup may join or create a server task. Keep it out of
+     * the LVGL lock during rapid camera-page navigation. */
+    lvgl_port_unlock();
     esp_err_t preview_ret = http_preview_start();
+    while (!lvgl_port_lock(1000)) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     if (preview_ret != ESP_OK) {
         ESP_LOGW(TAG, "camera web preview unavailable: %s",
                  esp_err_to_name(preview_ret));
@@ -266,7 +272,11 @@ esp_err_t page_camera_on_enter(void)
 
 esp_err_t page_camera_on_exit(void)
 {
+    lvgl_port_unlock();
     http_preview_stop();
+    while (!lvgl_port_lock(1000)) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     app_vision_lite_set_enabled(false);
     s_preview_running = false;
 
