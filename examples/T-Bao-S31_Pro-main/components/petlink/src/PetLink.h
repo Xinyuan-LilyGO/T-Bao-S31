@@ -7,7 +7,7 @@
 #include "freertos/queue.h"
 
 namespace petlink {
-enum class Profile : uint8_t { Ring, Glass };
+enum class Profile : uint8_t { Ring, Glass, Keyboard };
 enum class Phase : uint8_t { Off, Searching, Pairing, Confirm, Ready, Driving, Stopped, Error };
 struct Snapshot {
   Phase phase=Phase::Off;
@@ -91,10 +91,21 @@ class Endpoint {
   bool acceptInteraction(const Packet&,uint32_t);
   bool acceptSequence(Type,uint32_t);
 
-  const char* bondNamespace() const { return profile_==Profile::Glass ? "glass_bond" : "petlink"; }
-  uint8_t wireRole() const { return uint8_t(car_ ? 1 : profile_==Profile::Glass ? 2 : 0); }
-  uint8_t peerRole() const { return car_ ? uint8_t(profile_==Profile::Glass ? 2 : 0) : 1; }
-  bool validAction(uint8_t value) const { return value>=1 && value<=uint8_t(profile_==Profile::Glass ? 7 : 6); }
+  const char* bondNamespace() const {
+    if(profile_==Profile::Keyboard) return "keyboard_bond";
+    return profile_==Profile::Glass ? "glass_bond" : "petlink";
+  }
+  // Both roles are distinct for keyboard pairing: a nearby ring or glasses
+  // must not capture the keyboard's first pairing offer (or vice versa).
+  uint8_t role(bool car) const {
+    if(profile_==Profile::Keyboard) return car ? 4 : 3;
+    return car ? 1 : profile_==Profile::Glass ? 2 : 0;
+  }
+  uint8_t wireRole() const { return role(car_); }
+  uint8_t peerRole() const { return role(!car_); }
+  bool validAction(uint8_t value) const {
+    return profile_!=Profile::Keyboard && value>=1 && value<=uint8_t(profile_==Profile::Glass ? 7 : 6);
+  }
   Profile profile_=Profile::Ring;
   bool car_=false,active_=false,bound_=false,connected_=false,pairing_=false;
   bool localConfirmed_=false,remoteConfirmed_=false,needRelease_=true,wasHeld_=false;

@@ -8,7 +8,7 @@
 #include "app_language.h"
 
 LV_FONT_DECLARE(font_awesome_20_4);
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 #define UI_PAGE_BACKGROUND 0x000000
@@ -184,7 +184,7 @@ static lv_obj_t *make_header(lv_obj_t *root,
             lv_obj_set_width(subtitle_label, LV_HOR_RES - 112);
             lv_obj_set_height(subtitle_label, 20);
             lv_label_set_long_mode(subtitle_label, LV_LABEL_LONG_DOT);
-            lv_obj_set_style_text_font(subtitle_label, &font_puhui_16_4, 0);
+            lv_obj_set_style_text_font(subtitle_label, &font_puhui_16_1, 0);
             lv_obj_set_style_text_color(subtitle_label,
                                          lv_color_hex(apple ? 0x8C9AA3 : UI_PAGE_MUTED), 0);
         }

@@ -3,7 +3,7 @@
  *
  * Cached app-grid launcher (手机桌面) for the ESP-VoCat-S31 "喵伴".
  *
- * The desktop is rendered once into a PSRAM-backed RGB565 canvas. During a
+ * The desktop is rendered once into a PSRAM-backed ARGB8888 canvas. During a
  * drag, LVGL only moves that one image object; it does not lay out and redraw
  * twelve buttons and twelve labels on every touch sample.
  */
@@ -31,7 +31,9 @@
 #define LAUNCHER_VIEW_Y       0
 #define LAUNCHER_VIEW_H       LV_VER_RES
 #define LAUNCHER_CACHE_W      LV_HOR_RES
-#define LAUNCHER_CACHE_H      LAUNCHER_VIEW_H
+/* Last row: centre 196 + 28 px radius + 2 px gap + 22 px label.
+ * Do not alpha-blend the 72 transparent rows below the icons on every drag. */
+#define LAUNCHER_CACHE_H      248
 /* ARGB8888 让图标缓存层保持透明，从而显示底部壁纸。 */
 #define LAUNCHER_CACHE_BYTES  ((size_t)LAUNCHER_CACHE_W * \
                                (size_t)LAUNCHER_CACHE_H * sizeof(lv_color32_t))
@@ -40,13 +42,15 @@
 #define LAUNCHER_MAX_OFFSET_X 48.0f
 #define LAUNCHER_MIN_OFFSET_Y (-34.0f)
 #define LAUNCHER_MAX_OFFSET_Y 34.0f
-#define LAUNCHER_INERTIA_MS   16
+#define LAUNCHER_INERTIA_MS   10
+#define LAUNCHER_STEP_MS      16.0f
+#define LAUNCHER_FLICK_AGE_MS 100
 #define LAUNCHER_DRAG_TOP     0
 #define LAUNCHER_LABEL_WIDTH  72
 #define LAUNCHER_LABEL_GAP    2
-#define LAUNCHER_LAUNCH_MS    120
+#define LAUNCHER_LAUNCH_MS    10
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 LV_FONT_DECLARE(font_awesome_20_4);
 LV_FONT_DECLARE(font_awesome_30_4);
@@ -93,6 +97,8 @@ static int32_t s_drag_start_x = 0;
 static int32_t s_drag_start_y = 0;
 static int32_t s_drag_last_x = 0;
 static int32_t s_drag_last_y = 0;
+static uint32_t s_last_motion_ms;
+static uint32_t s_inertia_ms;
 static float s_drag_velocity_x = 0.0f;
 static float s_drag_velocity_y = 0.0f;
 static float s_offset_x = 0.0f;
@@ -201,7 +207,7 @@ static void launcher_show_face_follow_guard_popup(void)
                         LV_EVENT_CLICKED, NULL);
     lv_obj_t *cancel_label = lv_label_create(cancel_button);
     lv_label_set_text(cancel_label, app_language_text("确认", "OK"));
-    lv_obj_set_style_text_font(cancel_label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(cancel_label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(cancel_label, lv_color_white(), 0);
     lv_obj_center(cancel_label);
 
@@ -219,7 +225,7 @@ static void launcher_show_face_follow_guard_popup(void)
     lv_obj_t *continue_label = lv_label_create(continue_button);
     lv_label_set_text(continue_label,
                       app_language_text("继续进入", "Continue"));
-    lv_obj_set_style_text_font(continue_label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(continue_label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(continue_label, lv_color_white(), 0);
     lv_obj_center(continue_label);
 
@@ -352,7 +358,7 @@ static void launcher_draw_item_label(lv_layer_t *layer,
                 item->center_y + LAUNCHER_BUBBLE_SIZE / 2 + LAUNCHER_LABEL_GAP,
                 item->center_x + LAUNCHER_LABEL_WIDTH / 2 - 1,
                 item->center_y + LAUNCHER_BUBBLE_SIZE / 2 + LAUNCHER_LABEL_GAP + 21);
-    launcher_draw_text(layer, app_language_text(item->label_zh, item->label_en), &font_puhui_16_4,
+    launcher_draw_text(layer, app_language_text(item->label_zh, item->label_en), &font_puhui_16_1,
                        lv_color_hex(0xD5D9E0), &label_area);
 }
 
@@ -363,6 +369,10 @@ static bool launcher_create_wallpaper(lv_obj_t *parent)
         return false;
     }
 
+    if (launcher_wallpaper_prepare() != ESP_OK) {
+        lv_obj_delete(wallpaper);
+        return false;
+    }
     lv_image_set_src(wallpaper, &launcher_wallpaper);
     lv_obj_set_size(wallpaper, LAUNCHER_WALLPAPER_W,
                     LAUNCHER_WALLPAPER_H);
@@ -495,12 +505,16 @@ static void launcher_stop_inertia(void)
 
 static void launcher_inertia_cb(lv_timer_t *timer)
 {
-    const float before_x = s_offset_x;
-    const float before_y = s_offset_y;
-
-    s_drag_velocity_x *= 0.90f;
-    s_drag_velocity_y *= 0.90f;
-    launcher_move_by(s_drag_velocity_x, s_drag_velocity_y);
+    const uint32_t now = lv_tick_get();
+    const uint32_t elapsed = now - s_inertia_ms;
+    s_inertia_ms = now;
+    /* Preserve the original 0.90 decay per 16 ms, independent of frame
+     * rate. Sum the displacement for skipped steps, not just the last one. */
+    const float decay = powf(0.90f, (float)elapsed / LAUNCHER_STEP_MS);
+    const float distance = 9.0f * (1.0f - decay);
+    launcher_move_by(s_drag_velocity_x * distance, s_drag_velocity_y * distance);
+    s_drag_velocity_x *= decay;
+    s_drag_velocity_y *= decay;
 
     if ((s_offset_x <= LAUNCHER_MIN_OFFSET_X && s_drag_velocity_x < 0.0f) ||
         (s_offset_x >= LAUNCHER_MAX_OFFSET_X && s_drag_velocity_x > 0.0f)) {
@@ -511,9 +525,7 @@ static void launcher_inertia_cb(lv_timer_t *timer)
         s_drag_velocity_y *= -0.22f;
     }
 
-    const bool still_moving = hypotf(s_drag_velocity_x, s_drag_velocity_y) > 0.16f ||
-                              before_x != s_offset_x || before_y != s_offset_y;
-    if (!still_moving) {
+    if (hypotf(s_drag_velocity_x, s_drag_velocity_y) <= 0.16f) {
         if (s_inertia_timer == timer) {
             s_inertia_timer = NULL;
         }
@@ -524,7 +536,9 @@ static void launcher_inertia_cb(lv_timer_t *timer)
 static void launcher_start_inertia(void)
 {
     launcher_stop_inertia();
-    if (hypotf(s_drag_velocity_x, s_drag_velocity_y) <= 0.16f) {
+    s_inertia_ms = lv_tick_get();
+    if (s_inertia_ms - s_last_motion_ms > LAUNCHER_FLICK_AGE_MS ||
+        hypotf(s_drag_velocity_x, s_drag_velocity_y) <= 0.16f) {
         return;
     }
     s_inertia_timer = lv_timer_create(launcher_inertia_cb,
@@ -588,6 +602,7 @@ static void launcher_touch_cb(lv_event_t *e)
         s_dragging = true;
         s_drag_moved = false;
         s_suppress_click = false;
+        s_last_motion_ms = lv_tick_get();
         s_drag_start_x = point.x;
         s_drag_start_y = point.y;
         s_drag_last_x = point.x;
@@ -607,8 +622,12 @@ static void launcher_touch_cb(lv_event_t *e)
         s_drag_last_x = point.x;
         s_drag_last_y = point.y;
         if (dx != 0 || dy != 0) {
-            s_drag_velocity_x = (float)dx;
-            s_drag_velocity_y = (float)dy;
+            const uint32_t now = lv_tick_get();
+            const uint32_t elapsed = now - s_last_motion_ms;
+            s_last_motion_ms = now;
+            const float scale = LAUNCHER_STEP_MS / (float)(elapsed < 10 ? 10 : elapsed);
+            s_drag_velocity_x = dx * scale;
+            s_drag_velocity_y = dy * scale;
             launcher_move_by((float)dx, (float)dy);
         }
         if (abs(point.x - s_drag_start_x) > 6 ||

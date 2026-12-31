@@ -1,4 +1,5 @@
 # Build artifacts
+.petlink-sync-backups/
 build/
 build_s31/
 managed_components/
@@ -9,6 +10,13 @@ sdkconfig.old
 sdkconfig.bootloader.old
 *.bin.tmp
 tools/
+tests/*
+!tests/test_memory_optimization.py
+!tests/test_display_pipeline.py
+!tests/test_petlink_contract.py
+!tests/motion_drive_tests.c
+!tests/test_glasslink_contract.py
+!tests/glass_art_tests.cpp
 docs/
 # Logs / temp / debug dumps
 *.log
@@ -31,3 +39,5 @@ tools_probe_*
 Thumbs.db
 .vscode/
 .idea/
+.claude/
+.agents/

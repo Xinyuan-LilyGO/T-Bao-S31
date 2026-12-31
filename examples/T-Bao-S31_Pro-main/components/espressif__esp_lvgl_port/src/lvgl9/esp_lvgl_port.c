@@ -155,22 +155,13 @@ void lvgl_port_unlock(void)
 
 esp_err_t lvgl_port_task_wake(lvgl_port_event_type_t event, void *param)
 {
-    EventBits_t bits = 0;
     if (!lvgl_port_ctx.lvgl_events) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* Get unprocessed bits */
-    if (xPortInIsrContext() == pdTRUE) {
-        bits = xEventGroupGetBitsFromISR(lvgl_port_ctx.lvgl_events);
-    } else {
-        bits = xEventGroupGetBits(lvgl_port_ctx.lvgl_events);
-    }
-
-    /* Set event */
-    bits |= event;
-
-    /* Save */
+    /* SetBits already ORs atomically. Reading first could replay a touch
+     * event consumed on the other core during a display invalidation. */
+    const EventBits_t bits = event;
     if (xPortInIsrContext() == pdTRUE) {
         BaseType_t xHigherPriorityTaskWoken = pdFALSE;
         xEventGroupSetBitsFromISR(lvgl_port_ctx.lvgl_events, bits, &xHigherPriorityTaskWoken);
@@ -207,6 +198,7 @@ static void lvgl_port_task(void *arg)
     TaskHandle_t task_to_notify = (TaskHandle_t)arg;
     EventBits_t events = 0;
     uint32_t task_delay_ms = 0;
+    unsigned event_burst = 0;
     lv_indev_t *indev = NULL;
 
     /* LVGL init */
@@ -249,8 +241,15 @@ static void lvgl_port_task(void *arg)
             task_delay_ms = lvgl_port_ctx.task_max_sleep_ms;
         }
 
-        /* Minimal dealy for the task. When there is too much events, it takes time for other tasks and interrupts. */
-        vTaskDelay(1);
+        /* The event wait already sleeps at least one tick on timeout. Do
+         * not add a second 10 ms to every timer cycle at 100 Hz. Keep a
+         * bounded yield for continuous self-wakes during animations. */
+        if (!events) {
+            event_burst = 0;
+        } else if (++event_burst >= 4) {
+            event_burst = 0;
+            vTaskDelay(1);
+        }
     }
 
     ESP_LOGI(TAG, "Stopped LVGL task");

@@ -90,7 +90,7 @@ typedef enum {
     VIDEO_VIEW_PLAYBACK,
 } video_view_t;
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 LV_FONT_DECLARE(font_awesome_20_4);
 
@@ -278,7 +278,7 @@ static lv_obj_t *video_create_row(lv_obj_t *parent, int index)
     lv_label_set_text(label, s_items[index].title);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
     lv_obj_set_width(label, LV_HOR_RES - 84);
-    lv_obj_set_style_text_font(label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(label, VIDEO_FG, 0);
     lv_obj_align(label, LV_ALIGN_LEFT_MID, 42, 0);
     return button;
@@ -533,7 +533,7 @@ esp_err_t page_video_on_enter(void)
     ui_page_make_header_image(root, &launcher_icon_video, "视频", "SD 媒体库");
 
     s_status = lv_label_create(root);
-    lv_obj_set_style_text_font(s_status, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_status, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_status, VIDEO_DIM, 0);
     lv_obj_set_width(s_status, LV_HOR_RES - 24);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
@@ -557,7 +557,7 @@ esp_err_t page_video_on_enter(void)
         video_set_status("未找到 AVI/MJPEG 视频");
         lv_obj_t *empty = lv_label_create(s_list);
         lv_label_set_text(empty, app_language_text("请将 MJPEG AVI 放入 SD 卡根目录", "Put an MJPEG AVI in the SD card root"));
-        lv_obj_set_style_text_font(empty, &font_puhui_16_4, 0);
+        lv_obj_set_style_text_font(empty, &font_puhui_16_1, 0);
         lv_obj_set_style_text_color(empty, VIDEO_DIM, 0);
         lv_obj_set_width(empty, LV_HOR_RES - 28);
         lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);

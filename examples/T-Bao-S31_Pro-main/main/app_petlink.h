@@ -24,6 +24,10 @@ typedef struct {
 } app_petlink_state_t;
 /* 所有耗时初始化、协商和 NVS 操作均由专用 worker 执行。 */
 esp_err_t app_petlink_open(void);
+/* Keyboard shares the PetLink worker and commands, not its binding or view. */
+esp_err_t app_keyboard_open(void);
+bool app_keyboard_active(void);
+void app_keyboard_get_state(app_petlink_state_t *state);
 void app_petlink_close(void);
 void app_petlink_pair(void);
 void app_petlink_confirm(void);

@@ -8,7 +8,7 @@
 #include "ui_page_style.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 static lv_obj_t *s_root,*s_status,*s_action,*s_primary,*s_image,*s_popup,*s_details;
 static uint16_t *s_pixels;
@@ -21,7 +21,7 @@ static esp_err_t s_error;
 static lv_obj_t *label(lv_obj_t *parent,int x,int y,int w,int h,const char *text) {
     lv_obj_t *obj=lv_label_create(parent);
     lv_obj_set_pos(obj,x,y); lv_obj_set_size(obj,w,h);
-    lv_obj_set_style_text_font(obj,&font_puhui_16_4,0);
+    lv_obj_set_style_text_font(obj,&font_puhui_16_1,0);
     lv_obj_set_style_text_color(obj,lv_color_hex(PET_THEME_INK),0);
     lv_label_set_long_mode(obj,LV_LABEL_LONG_DOT);
     lv_label_set_text(obj,text); return obj;

@@ -395,7 +395,7 @@ extern "C" esp_err_t app_glass_ble_init(void){
      controller_owned = true;
  }
  if(esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_INITED){
-     e=esp_bt_controller_enable(ESP_BT_MODE_BTDM);
+     e=esp_bt_controller_enable(ESP_BT_MODE_BLE);
      if(e!=ESP_OK && e!=ESP_ERR_INVALID_STATE)return e;
  }
  const auto bd_status=esp_bluedroid_get_status();

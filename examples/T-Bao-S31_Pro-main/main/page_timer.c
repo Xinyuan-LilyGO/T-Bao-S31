@@ -22,7 +22,7 @@
 #include "page_launcher.h"
 #include "ui_page_style.h"
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 #define TIMER_MAX_MINUTES 1439
@@ -150,18 +150,20 @@ static void update_progress(void)
     lv_arc_set_value(s_dial, value);
 }
 
+static void refresh_clock(void)
+{
+    if (s_time_label == NULL) return;
+    char time_text[20];
+    format_clock_ms(s_remaining_ms, time_text, sizeof(time_text));
+    lv_label_set_text(s_time_label, time_text);
+}
+
 static void refresh_time(void)
 {
-    if (s_time_label == NULL) {
-        return;
-    }
-
-    char time_text[20];
+    refresh_clock();
     char duration_text[32];
-    format_clock_ms(s_remaining_ms, time_text, sizeof(time_text));
     format_duration((int)(s_duration_ms / 60000), duration_text,
                     sizeof(duration_text));
-    lv_label_set_text(s_time_label, time_text);
     if (s_caption_label != NULL) {
         lv_label_set_text_fmt(s_caption_label,
                               app_language_is_english() ? "%s focus" : "%s专注",
@@ -337,7 +339,7 @@ static lv_obj_t *dialog_button(lv_obj_t *parent, const char *text,
     lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, NULL);
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text(label, app_language_text(text, NULL));
-    lv_obj_set_style_text_font(label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(label, TIMER_TEXT, 0);
     lv_obj_center(label);
     return button;
@@ -407,7 +409,7 @@ static void show_duration_dialog(void)
     lv_label_set_text(hint, app_language_text("上下滑动刻度调整 · 每格 1 分钟", "Swipe the scale; each step is 1 minute"));
     lv_obj_set_width(hint, 250);
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(hint, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(hint, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(hint, TIMER_MUTED, 0);
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 62);
 
@@ -421,12 +423,12 @@ static void show_duration_dialog(void)
                            LV_ANIM_OFF);
     lv_obj_set_style_bg_color(s_duration_roller, TIMER_PANEL, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_duration_roller, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_text_font(s_duration_roller, &font_puhui_16_4,
+    lv_obj_set_style_text_font(s_duration_roller, &font_puhui_16_1,
                                LV_PART_MAIN);
     lv_obj_set_style_text_color(s_duration_roller, TIMER_MUTED, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_duration_roller, lv_color_hex(0x492A2C),
                               LV_PART_SELECTED);
-    lv_obj_set_style_text_font(s_duration_roller, &font_puhui_16_4,
+    lv_obj_set_style_text_font(s_duration_roller, &font_puhui_16_1,
                                LV_PART_SELECTED);
     lv_obj_set_style_text_color(s_duration_roller, TIMER_ACCENT,
                                 LV_PART_SELECTED);
@@ -467,7 +469,7 @@ static lv_obj_t *make_preset_button(lv_obj_t *parent, int index)
                         (void *)(intptr_t)index);
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text(label, app_language_text(s_preset_names[index], NULL));
-    lv_obj_set_style_text_font(label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(label, TIMER_MUTED, 0);
     lv_obj_center(label);
     return button;
@@ -546,7 +548,7 @@ esp_err_t page_timer_on_enter(void)
 
     lv_obj_t *mode = lv_label_create(s_dial_button);
     lv_label_set_text(mode, app_language_text("专注", "FOCUS"));
-    lv_obj_set_style_text_font(mode, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(mode, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(mode, TIMER_MUTED, 0);
     lv_obj_align(mode, LV_ALIGN_CENTER, 0, -38);
 
@@ -558,14 +560,14 @@ esp_err_t page_timer_on_enter(void)
     lv_obj_align(s_time_label, LV_ALIGN_CENTER, 0, -8);
 
     s_caption_label = lv_label_create(s_dial_button);
-    lv_obj_set_style_text_font(s_caption_label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_caption_label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_caption_label, TIMER_MUTED, 0);
     lv_obj_set_style_text_align(s_caption_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(s_caption_label, 136);
     lv_obj_align(s_caption_label, LV_ALIGN_CENTER, 0, 29);
 
     s_state_label = lv_label_create(root);
-    lv_obj_set_style_text_font(s_state_label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_state_label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_state_label, TIMER_MUTED, 0);
     lv_obj_set_width(s_state_label, LV_HOR_RES - 24);
     lv_obj_set_style_text_align(s_state_label, LV_TEXT_ALIGN_CENTER, 0);
@@ -577,7 +579,7 @@ esp_err_t page_timer_on_enter(void)
     ui_page_style_button(start_button, 0xFF786F, 0xE85E5A, 15);
     lv_obj_add_event_cb(start_button, start_button_cb, LV_EVENT_CLICKED, NULL);
     s_start_label = lv_label_create(start_button);
-    lv_obj_set_style_text_font(s_start_label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_start_label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_start_label, lv_color_hex(0x291618), 0);
     lv_obj_center(s_start_label);
 
@@ -645,6 +647,7 @@ void page_timer_on_tick(uint32_t ms)
         dt = 1000;
     }
 
+    const int32_t previous_seconds = (s_remaining_ms + 999) / 1000;
     s_remaining_ms -= dt;
     if (s_remaining_ms <= 0) {
         s_remaining_ms = 0;
@@ -656,7 +659,11 @@ void page_timer_on_tick(uint32_t ms)
         app_sfx_play(APP_SFX_ALARM);
         return;
     }
-    refresh_time();
+    /* The caption and state only change on actions or expiry. */
+    if ((s_remaining_ms + 999) / 1000 != previous_seconds) {
+        refresh_clock();
+    }
+    update_progress();
 }
 
 const ui_page_t page_timer = {

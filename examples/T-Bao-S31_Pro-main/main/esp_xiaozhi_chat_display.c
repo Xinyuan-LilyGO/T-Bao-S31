@@ -16,6 +16,7 @@
 #include "widget/gfx_anim.h"
 #include "ui_page_manager.h"
 #include "app_language.h"
+#include "app_memory.h"
 #include "app_pairing_code.h"
 
 #include <esp_err.h>
@@ -146,14 +147,19 @@ typedef struct {
     lv_obj_t *preview_image;
     display_fonts_t fonts;
     theme_colors_t current_theme;
+    int64_t render_start_us;
+    int64_t tx_frame_start_us; /* Stable until EOF, even on fence failure. */
+    bool redraw_pending;  /* Also set by the task draining a renderer handoff. */
+    bool redraw_retried;
+#if CONFIG_LOG_MAXIMUM_LEVEL >= 4
     struct {
-        uint32_t refresh_count;
         uint32_t flush_count;
         uint64_t pixels;
         uint64_t wait_us;
         int64_t wait_start_us;
         int64_t window_start_us;
     } perf;
+#endif
 } lcd_display_t;
 
 static const char *TAG = "ESP_XIAOZHI_CHAT_DISPLAY";
@@ -212,15 +218,17 @@ typedef enum {
 
 static volatile panel_flush_owner_t s_panel_flush_owner = PANEL_FLUSH_OWNER_NONE;
 static portMUX_TYPE s_panel_flush_lock = portMUX_INITIALIZER_UNLOCKED;
-/* The sending task owns this mutex until DMA has really finished. The ISR
- * only reports completion; it must never release a task-owned mutex. */
+/* Hold this task-owned lock through preparation, submission and the physical
+ * DMA fence. The ISR only reports EOF; it never releases the mutex. */
 static SemaphoreHandle_t s_panel_tx_mutex = NULL;
 static lcd_display_t *s_panel_lcd = NULL;
+#if TBAO_LCD_SW_ROTATE
 static uint16_t *s_emote_rotate_buffer = NULL;
 static size_t s_emote_rotate_buffer_pixels = 0;
 static int s_emote_display_height = 0;
-static uint16_t *s_video_rotate_buffer = NULL;
-static size_t s_video_rotate_buffer_pixels = 0;
+#endif
+static uint16_t *s_video_tx_buffer = NULL;
+static size_t s_video_tx_buffer_pixels = 0;
 static SemaphoreHandle_t s_video_flush_sem = NULL;
 static bool s_video_visible = false;
 static bool s_video_accept_flush = false;
@@ -398,13 +406,16 @@ static bool emote_assets_partition_valid(void)
 
 static void emote_release_rotate_buffer(void)
 {
+#if TBAO_LCD_SW_ROTATE
     if (s_emote_rotate_buffer != NULL) {
         heap_caps_free(s_emote_rotate_buffer);
         s_emote_rotate_buffer = NULL;
         s_emote_rotate_buffer_pixels = 0;
     }
+#endif
 }
 
+#if TBAO_LCD_SW_ROTATE
 static esp_err_t emote_prepare_rotate_buffer(int width, int height)
 {
     const size_t pixels = (size_t)width * height;
@@ -430,6 +441,8 @@ static esp_err_t emote_prepare_rotate_buffer(int width, int height)
     return ESP_OK;
 }
 
+#endif
+
 static void panel_notify_flush_finished(panel_flush_owner_t owner)
 {
     switch (owner) {
@@ -439,7 +452,11 @@ static void panel_notify_flush_finished(panel_flush_owner_t owner)
         }
         break;
     case PANEL_FLUSH_OWNER_LVGL:
+        /* The port callback doesn't return draw_bitmap errors. A fence
+         * without color EOF can mean no pixels reached the panel. */
+        app_memory_lcd_flush(false);
         if (s_panel_lcd != NULL && s_panel_lcd->base.lv_disp != NULL) {
+            __atomic_store_n(&s_panel_lcd->redraw_pending, true, __ATOMIC_RELEASE);
             lv_display_flush_ready(s_panel_lcd->base.lv_disp);
         }
         break;
@@ -507,6 +524,7 @@ static esp_err_t panel_begin_flush(panel_flush_owner_t owner)
         xSemaphoreGive(s_panel_tx_mutex);
         return allowed ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_STATE;
     }
+    app_memory_lcd_flush(true);
     return ESP_OK;
 }
 
@@ -514,12 +532,17 @@ static esp_err_t panel_end_flush(panel_flush_owner_t owner, esp_err_t submit_ret
 {
     const esp_err_t fence_ret = panel_drain_locked();
     if (fence_ret == ESP_OK) {
-        /* Reassert in task context after the physical fence, even if the ISR
-         * event-group notification could not be queued. No DMA buffer is live. */
-        panel_notify_flush_finished(owner);
+        /* Only emote needs the task-context event-group retry. LVGL was
+         * completed exactly once by either the ISR or panel_drain_locked. */
+        if (owner == PANEL_FLUSH_OWNER_EMOTE) {
+            panel_notify_flush_finished(owner);
+        }
     } else {
         ESP_LOGE(TAG, "LCD DMA fence failed (renderer=%d): %s", owner,
                  esp_err_to_name(fence_ret));
+    }
+    if (owner != PANEL_FLUSH_OWNER_LVGL) {
+        app_memory_lcd_flush(false);
     }
     xSemaphoreGive(s_panel_tx_mutex);
     return submit_ret == ESP_OK ? fence_ret : submit_ret;
@@ -548,24 +571,13 @@ static void emote_on_flush_ready(int x_start, int y_start, int x_end, int y_end,
         return;
     }
 
-    const int src_width = x_end - x_start;
-    const int src_height = y_end - y_start;
-    const size_t pixels = (size_t)src_width * src_height;
-    const void *flush_data = data;
-    int flush_x_start = x_start;
-    int flush_y_start = y_start;
-    int flush_x_end = x_end;
-    int flush_y_end = y_end;
-
-#if CONFIG_ESP_BOARD_TBAO_S31_BOARD
-    /* The LCD stays in its stable page-mode orientation (MX=1). Reproduce the
-     * former face-mode MADCTL transform in the frame so PAGE and FACE can share
-     * the PARLIO panel without changing MADCTL while a transfer is queued. */
-    if (s_emote_rotate_buffer == NULL || pixels > s_emote_rotate_buffer_pixels) {
-        ESP_LOGE(TAG, "emote: rotate buffer too small for %dx%d flush", src_width, src_height);
+#if TBAO_LCD_SW_ROTATE
+    if (!s_emote_rotate_buffer || (size_t)(x_end - x_start) * (y_end - y_start) > s_emote_rotate_buffer_pixels) {
         emote_notify_flush_finished(handle);
         return;
     }
+#endif
+#if CONFIG_ESP_BOARD_TBAO_S31_BOARD
     if (x_start != 0 || y_start != 0 || x_end != s_display->width ||
         y_end != s_display->height) {
         /* The packed gfx renderer composes whole frames. Do not put an
@@ -580,21 +592,20 @@ static void emote_on_flush_ready(int x_start, int y_start, int x_end, int y_end,
         emote_notify_flush_finished(handle);
         return;
     }
-#if CONFIG_ESP_BOARD_TBAO_S31_BOARD
-    lv_draw_sw_rotate(data, s_emote_rotate_buffer,
-                      src_width, src_height,
+#if TBAO_LCD_SW_ROTATE
+    const int src_width = x_end - x_start;
+    const int src_height = y_end - y_start;
+    lv_draw_sw_rotate(data, s_emote_rotate_buffer, src_width, src_height,
                       src_width * (int)sizeof(uint16_t),
                       src_height * (int)sizeof(uint16_t),
                       LV_DISPLAY_ROTATION_270, LV_COLOR_FORMAT_RGB565);
-    flush_data = s_emote_rotate_buffer;
-    flush_x_start = s_emote_display_height - y_end;
-    flush_y_start = x_start;
-    flush_x_end = s_emote_display_height - y_start;
-    flush_y_end = x_end;
+    data = s_emote_rotate_buffer;
+    x_end = s_emote_display_height;
+    y_end = src_width;
 #endif
-
-    esp_err_t ret = esp_lcd_panel_draw_bitmap(panel, flush_x_start, flush_y_start,
-                                               flush_x_end, flush_y_end, flush_data);
+    /* gfx already emits big-endian RGB565. Only rotate, never swap again. */
+    esp_err_t ret = esp_lcd_panel_draw_bitmap(panel, x_start, y_start,
+                                               x_end, y_end, data);
     ret = panel_end_flush(PANEL_FLUSH_OWNER_EMOTE, ret);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "emote: draw bitmap failed: %s", esp_err_to_name(ret));
@@ -606,14 +617,8 @@ static bool emote_on_flush_done(const esp_lcd_panel_io_handle_t panel_io,
 {
     (void)panel_io;
     (void)edata;
-    /* Unified color-transfer-done dispatcher. BOTH renderers share the same
-     * LCD panel IO, and only one callback slot exists. Route the completion
-     * event to whichever renderer actually issued the transfer:
-     *  - FACE mode (emote drives the panel): notify emote's flush wait.
-     *  - PAGE mode (LVGL drives the panel): call lv_disp_flush_ready() so LVGL
-     *    never blocks forever on a flush (previously emote overwrote the LVGL
-     *    callback and switching back to a page only drew the first block, then
-     *    everything froze). */
+    /* One PARLIO callback for all three renderers. Dispatch by submission
+     * owner, never by visibility flags which can change during a handoff. */
     panel_flush_owner_t owner;
     portENTER_CRITICAL_ISR(&s_panel_flush_lock);
     owner = s_panel_flush_owner;
@@ -630,6 +635,7 @@ static bool emote_on_flush_done(const esp_lcd_panel_io_handle_t panel_io,
     case PANEL_FLUSH_OWNER_LVGL: {
         lcd_display_t *lcd = (lcd_display_t *)user_ctx;
         if (lcd != NULL && lcd->base.lv_disp != NULL) {
+            app_memory_lvgl_done_isr(lcd->tx_frame_start_us);
             lv_display_flush_ready(lcd->base.lv_disp);
         }
         break;
@@ -680,9 +686,8 @@ esp_err_t esp_xiaozhi_chat_display_enable_emote(void)
 
     const int w = s_display->width;
     const int h = s_display->height;
+#if TBAO_LCD_SW_ROTATE
     s_emote_display_height = h;
-
-#if CONFIG_ESP_BOARD_TBAO_S31_BOARD
     ret = emote_prepare_rotate_buffer(w, h);
     if (ret != ESP_OK) {
         return ret;
@@ -824,6 +829,9 @@ esp_err_t esp_xiaozhi_chat_display_set_face_visible(bool visible)
         if (lcd->base.lv_disp != NULL) {
             lv_refr_now(lcd->base.lv_disp);
         }
+    } else if (was_accepting) {
+        /* GRAM contains a face, not the previous LVGL background. */
+        lv_obj_invalidate(lv_screen_active());
     }
     esp_xiaozhi_chat_display_unlock(s_display);
 
@@ -831,6 +839,7 @@ esp_err_t esp_xiaozhi_chat_display_set_face_visible(bool visible)
      * different renderer merely because a transfer wait timed out. */
     if (visible) {
         lvgl_port_stop();
+        app_memory_lvgl_active(false);
         stopped_lvgl = true;
         ret = panel_wait_for_flush_idle();
         if (ret != ESP_OK) {
@@ -846,6 +855,7 @@ esp_err_t esp_xiaozhi_chat_display_set_face_visible(bool visible)
         s_face_visible = false;
         portEXIT_CRITICAL(&s_panel_flush_lock);
         lvgl_port_resume();
+        app_memory_lvgl_active(true);
         /* Avoid rendering animation frames that would only be discarded. */
         emote_set_eye_anim_running(false);
     }
@@ -857,17 +867,18 @@ handoff_failed:
     portEXIT_CRITICAL(&s_panel_flush_lock);
     if (stopped_lvgl && resume_lvgl_on_failure) {
         lvgl_port_resume();
+        app_memory_lvgl_active(true);
     }
     ESP_LOGW(TAG, "LCD face/page handoff aborted: %s", esp_err_to_name(ret));
     return ret;
 }
 
-static esp_err_t video_prepare_rotate_buffer(int width, int height)
+static esp_err_t video_prepare_tx_buffer(int width, int height)
 {
 #if CONFIG_ESP_BOARD_TBAO_S31_BOARD
     size_t pixels = (size_t)width * (size_t)height;
-    if (s_video_rotate_buffer != NULL &&
-        s_video_rotate_buffer_pixels >= pixels) {
+    if (s_video_tx_buffer != NULL &&
+        s_video_tx_buffer_pixels >= pixels) {
         return ESP_OK;
     }
     size_t bytes = pixels * sizeof(uint16_t);
@@ -880,37 +891,14 @@ static esp_err_t video_prepare_rotate_buffer(int width, int height)
     if (buffer == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    heap_caps_free(s_video_rotate_buffer);
-    s_video_rotate_buffer = buffer;
-    s_video_rotate_buffer_pixels = pixels;
+    heap_caps_free(s_video_tx_buffer);
+    s_video_tx_buffer = buffer;
+    s_video_tx_buffer_pixels = pixels;
 #else
     (void)width;
     (void)height;
 #endif
     return ESP_OK;
-}
-
-/* LVGL performs this conversion from native RGB565 to the panel's big-endian
- * wire order when swap_bytes is enabled. Video frames bypass LVGL, so the
- * direct panel path has to do the same conversion after software rotation. */
-static void video_swap_rgb565_bytes(uint16_t *buffer, int width, int height)
-{
-#if CONFIG_ESP_BOARD_TBAO_S31_BOARD
-    if (buffer == NULL || width <= 0 || height <= 0) {
-        return;
-    }
-    uint8_t *bytes = (uint8_t *)buffer;
-    const size_t pixel_count = (size_t)width * (size_t)height;
-    for (size_t i = 0; i < pixel_count; ++i) {
-        const uint8_t low_byte = bytes[i * 2U];
-        bytes[i * 2U] = bytes[i * 2U + 1U];
-        bytes[i * 2U + 1U] = low_byte;
-    }
-#else
-    (void)buffer;
-    (void)width;
-    (void)height;
-#endif
 }
 
 esp_err_t esp_xiaozhi_chat_display_set_video_visible(bool visible)
@@ -929,7 +917,7 @@ esp_err_t esp_xiaozhi_chat_display_set_video_visible(bool visible)
                 return ESP_ERR_NO_MEM;
             }
         }
-        esp_err_t ret = video_prepare_rotate_buffer(s_display->width,
+        esp_err_t ret = video_prepare_tx_buffer(s_display->width,
                                                     s_display->height);
         if (ret != ESP_OK) {
             return ret;
@@ -956,10 +944,12 @@ esp_err_t esp_xiaozhi_chat_display_set_video_visible(bool visible)
         }
         esp_xiaozhi_chat_display_unlock(s_display);
         lvgl_port_stop();
+        app_memory_lvgl_active(false);
         ret = panel_wait_for_flush_idle();
         if (ret != ESP_OK) {
             if (!s_face_visible) {
                 lvgl_port_resume();
+                app_memory_lvgl_active(true);
             }
             return ret;
         }
@@ -996,11 +986,14 @@ esp_err_t esp_xiaozhi_chat_display_set_video_visible(bool visible)
     if (s_page_root != NULL) {
         lv_obj_clear_flag(s_page_root, LV_OBJ_FLAG_HIDDEN);
     }
+    /* Video replaced all pixels, including the margins outside widgets. */
+    lv_obj_invalidate(lv_screen_active());
     portENTER_CRITICAL(&s_panel_flush_lock);
     s_video_visible = false;
     portEXIT_CRITICAL(&s_panel_flush_lock);
     esp_xiaozhi_chat_display_unlock(s_display);
     lvgl_port_resume();
+    app_memory_lvgl_active(true);
     return ESP_OK;
 }
 
@@ -1035,14 +1028,14 @@ esp_err_t esp_xiaozhi_chat_display_present_video_frame(const uint16_t *frame,
     int y_start = 0;
     int x_end = width;
     int y_end = height;
-#if CONFIG_ESP_BOARD_TBAO_S31_BOARD
-    lv_draw_sw_rotate(frame, s_video_rotate_buffer, width, height,
+#if TBAO_LCD_SW_ROTATE
+    lv_draw_sw_rotate(frame, s_video_tx_buffer, width, height,
                       width * (int)sizeof(uint16_t),
                       height * (int)sizeof(uint16_t),
                       LV_DISPLAY_ROTATION_270, LV_COLOR_FORMAT_RGB565);
-    draw_data = s_video_rotate_buffer;
+    lv_draw_sw_rgb565_swap(s_video_tx_buffer, (uint32_t)width * height);
+    draw_data = s_video_tx_buffer;
 #endif
-    video_swap_rgb565_bytes((uint16_t *)draw_data, width, height);
 
     ret = esp_lcd_panel_draw_bitmap(lcd->panel, x_start, y_start,
                                     x_end, y_end, draw_data);
@@ -1486,8 +1479,7 @@ static esp_err_t esp_xiaozhi_chat_display_destroy(display_t *disp)
     return ESP_OK;
 }
 
-/* Keep the port's rotation/byte-order conversion, but serialize the complete
- * prepare + submit + DMA-fence sequence with the other panel renderers. */
+/* Never send an isolated patch of the moving transparent desktop to GRAM. */
 static void lcd_display_flush_cb(lv_display_t *disp, const lv_area_t *area,
                                   uint8_t *pixels)
 {
@@ -1496,17 +1488,47 @@ static void lcd_display_flush_cb(lv_display_t *disp, const lv_area_t *area,
         lv_display_flush_ready(disp);
         return;
     }
-    if (panel_begin_flush(PANEL_FLUSH_OWNER_LVGL) != ESP_OK) {
-        /* No pixels were submitted. Inactive LVGL pages must not draw over
-         * the face/video renderer or wait for a nonexistent DMA. */
+    if (area->x1 != 0 || area->y1 != 0 ||
+        area->x2 != lv_display_get_horizontal_resolution(disp) - 1 ||
+        area->y2 != lv_display_get_vertical_resolution(disp) - 1 ||
+        !lv_display_flush_is_last(disp)) {
+        __atomic_store_n(&lcd->redraw_pending, true, __ATOMIC_RELEASE);
+        lv_display_flush_ready(disp);
+        return;
+    }
+    const esp_err_t begin = panel_begin_flush(PANEL_FLUSH_OWNER_LVGL);
+    if (begin != ESP_OK) {
+        /* A renderer handoff deliberately suppresses LVGL. A busy TX path
+         * instead needs a fresh frame after this refresh finishes. */
+        if (begin == ESP_ERR_TIMEOUT) {
+            __atomic_store_n(&lcd->redraw_pending, true, __ATOMIC_RELEASE);
+        }
         lv_display_flush_ready(disp);
         return;
     }
 
+    /* The port rotates and swaps into a separate TX buffer, leaving LVGL's
+     * native RGB565 pixels untouched. Do not reuse it until the bus drains. */
+    lcd->tx_frame_start_us = lcd->render_start_us;
     lcd->port_flush_cb(disp, area, pixels);
     const esp_err_t ret = panel_end_flush(PANEL_FLUSH_OWNER_LVGL, ESP_OK);
     if (ret != ESP_OK) {
+        __atomic_store_n(&lcd->redraw_pending, true, __ATOMIC_RELEASE);
         ESP_LOGE(TAG, "LVGL: failed to finish LCD transfer: %s", esp_err_to_name(ret));
+    }
+}
+
+/* LVGL forbids invalidation inside flush_cb and clears the old invalidation
+ * list before REFR_READY. Retry a missed final frame once, even if the
+ * finger has stopped moving. Never loop on a disconnected panel. */
+static void lcd_refresh_ready_cb(lv_event_t *event)
+{
+    lcd_display_t *lcd = lv_event_get_user_data(event);
+    const bool pending = __atomic_exchange_n(&lcd->redraw_pending, false, __ATOMIC_ACQ_REL);
+    const bool retry = pending && !lcd->redraw_retried;
+    lcd->redraw_retried = retry;
+    if (retry) {
+        lv_obj_invalidate(lv_display_get_screen_active(lcd->base.lv_disp));
     }
 }
 
@@ -1526,7 +1548,8 @@ static void lvgl_port_flush_wait_cb(lv_display_t *disp)
         if ((xTaskGetTickCount() - start) >= timeout) {
             const esp_err_t ret = panel_wait_for_flush_idle();
             if (ret == ESP_OK) {
-                lv_display_flush_ready(disp);
+                if (disp->flushing) lv_display_flush_ready(disp);
+                return;
             } else {
                 ESP_LOGW(TAG, "LCD flush still pending; DMA fence failed: %s",
                          esp_err_to_name(ret));
@@ -1537,6 +1560,7 @@ static void lvgl_port_flush_wait_cb(lv_display_t *disp)
     }
 }
 
+#if CONFIG_LOG_MAXIMUM_LEVEL >= 4
 static void lcd_display_perf_event_cb(lv_event_t *event)
 {
     lcd_display_t *lcd = (lcd_display_t *)lv_event_get_user_data(event);
@@ -1568,26 +1592,27 @@ static void lcd_display_perf_event_cb(lv_event_t *event)
             lcd->perf.wait_start_us = 0;
         }
         break;
-    case LV_EVENT_REFR_READY:
-        lcd->perf.refresh_count++;
-        break;
     default:
         break;
     }
 
     if (code == LV_EVENT_REFR_READY && now_us - lcd->perf.window_start_us >= 1000000) {
         const uint64_t elapsed_us = (uint64_t)(now_us - lcd->perf.window_start_us);
-        const uint32_t fps_x100 = (uint32_t)((uint64_t)lcd->perf.refresh_count * 100000000ULL / elapsed_us);
-        const uint64_t pixels_per_sec = lcd->perf.pixels * 1000000ULL / elapsed_us;
-        /* 性能统计仅在 DEBUG 输出，避免常规日志干扰 SRAM 分析。 */
-        ESP_LOGD(TAG,
-                 "LCD perf: fps=%" PRIu32 ".%02" PRIu32 " flush=%" PRIu32
-                 " pixels/s=%" PRIu64 " dma_wait=%" PRIu64 " ms",
-                 fps_x100 / 100, fps_x100 % 100, lcd->perf.flush_count,
-                 pixels_per_sec, lcd->perf.wait_us / 1000ULL);
+        const unsigned pixels_per_sec = (unsigned)(lcd->perf.pixels * 1000000ULL / elapsed_us);
+        /* A refresh callback can run without a transfer. Completed frame FPS
+         * is measured separately at color EOF, not at LV_EVENT_REFR_READY. */
+        ESP_LOGD(TAG, "LCD perf: flush=%u pixels/s=%u dma_wait=%u ms",
+                 (unsigned)lcd->perf.flush_count, pixels_per_sec,
+                 (unsigned)(lcd->perf.wait_us / 1000ULL));
         memset(&lcd->perf, 0, sizeof(lcd->perf));
         lcd->perf.window_start_us = now_us;
     }
+}
+#endif
+static void lcd_render_start_cb(lv_event_t *event)
+{
+    lcd_display_t *lcd = lv_event_get_user_data(event);
+    lcd->render_start_us = esp_timer_get_time();
 }
 
 static display_t *esp_xiaozhi_chat_display_create(esp_lcd_panel_io_handle_t panel_io,
@@ -1619,17 +1644,25 @@ static display_t *esp_xiaozhi_chat_display_create(esp_lcd_panel_io_handle_t pane
     lcd->current_theme = esp_xiaozhi_chat_display_light_theme();
     esp_xiaozhi_chat_display_state_init(&lcd->base);
 
-    uint16_t *buffer = (uint16_t *)heap_caps_malloc((size_t)width * sizeof(uint16_t), MALLOC_CAP_8BIT);
+    /* One clear instead of 320 CASET/RASET/RAMWR sequences. On a fragmented
+     * heap keep the row fallback; never reserve a frame of internal SRAM. */
+#if CONFIG_ESP_BOARD_TBAO_S31_BOARD
+    int rows = height;
+#else
+    int rows = 1;
+#endif
+    uint16_t *buffer = heap_caps_aligned_calloc(64, (size_t)width * rows, sizeof(uint16_t),
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    if (buffer == NULL) {
+        rows = 1;
+        buffer = heap_caps_aligned_calloc(64, width, sizeof(uint16_t), MALLOC_CAP_DMA);
+    }
     if (buffer != NULL) {
-        for (int i = 0; i < width; ++i) {
-            buffer[i] = 0x0000;
-        }
-        for (int y = 0; y < height; ++y) {
-            esp_lcd_panel_draw_bitmap(panel, 0, y, width, y + 1, buffer);
+        for (int y = 0; y < height; y += rows) {
+            esp_lcd_panel_draw_bitmap(panel, 0, y, width, y + rows, buffer);
         }
     }
-    /* The last clear row may still be read by DMA until this command drains
-     * queued transfers. Do not free its source buffer before the fence. */
+    /* Drain the last transfer before freeing its source buffer. */
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel, true));
     heap_caps_free(buffer);
 
@@ -1657,14 +1690,8 @@ static display_t *esp_xiaozhi_chat_display_create(esp_lcd_panel_io_handle_t pane
         s_lvgl_port_inited = true;
     }
 
-    /* Full-frame, double-buffered, PSRAM-backed LVGL. A complete frame is
-     * submitted as one PARLIO transaction so the ST7796 GRAM is not updated
-     * in visible strips while the panel is scanning it.
-     * buff_spiram = 1: the ST77916 QSPI driver needs a ~14 KB "private TX
-     * buffer" per draw_bitmap; when the LVGL buffer also lived in internal DMA
-     * SRAM the two competed and the SPI bounce buffer allocation failed
-     * ("Failed to allocate priv TX buffer"), freezing the screen. Moving the
-     * LVGL buffer to PSRAM frees internal DMA SRAM for the SPI TX buffer. */
+    /* A full-sized buffer alone does not request full rendering. FULL makes
+     * even small invalidations recompose the background and all overlays. */
     const lvgl_port_display_cfg_t display_cfg = {
         .io_handle = panel_io,
         .panel_handle = panel,
@@ -1677,7 +1704,8 @@ static display_t *esp_xiaozhi_chat_display_create(esp_lcd_panel_io_handle_t pane
         .monochrome = false,
         .rotation = { .swap_xy = swap_xy, .mirror_x = mirror_x, .mirror_y = mirror_y },
         .color_format = LV_COLOR_FORMAT_RGB565,
-        .flags = { .buff_dma = 1, .buff_spiram = 1, .sw_rotate = TBAO_LCD_SW_ROTATE, .swap_bytes = 1, .full_refresh = 1, .direct_mode = 0 },
+        .flags = { .buff_dma = 1, .buff_spiram = 1, .sw_rotate = TBAO_LCD_SW_ROTATE,
+                   .swap_bytes = 1, .full_refresh = 1, .direct_mode = 0 },
     };
     /* Install the shared dispatcher and wrapper before the LVGL task is
      * allowed to submit its first frame. The port lock is recursive. */
@@ -1709,14 +1737,19 @@ static display_t *esp_xiaozhi_chat_display_create(esp_lcd_panel_io_handle_t pane
         return NULL;
     }
 #if CONFIG_ESP_BOARD_TBAO_S31_BOARD
+    /* Keep ST7796 in the board's native scan order (MX=1, MV=0) for all
+     * renderers. The port handles rotation before the one full-frame DMA. */
     lv_display_set_rotation(lcd->base.lv_disp, LV_DISPLAY_ROTATION_270);
-    ESP_LOGI(TAG, "T-Bao S31 LCD rotation: software clockwise 270 degrees");
+    ESP_LOGI(TAG, "T-Bao S31 LCD: software rotation, sync full");
 #endif
     if (offset_x != 0 || offset_y != 0) {
         lv_display_set_offset(lcd->base.lv_disp, offset_x, offset_y);
     }
     /* A missed ISR completion can only be reconciled after draining DMA. */
     lv_display_set_flush_wait_cb(lcd->base.lv_disp, lvgl_port_flush_wait_cb);
+    lv_display_add_event_cb(lcd->base.lv_disp, lcd_render_start_cb, LV_EVENT_RENDER_START, lcd);
+    lv_display_add_event_cb(lcd->base.lv_disp, lcd_refresh_ready_cb, LV_EVENT_REFR_READY, lcd);
+#if CONFIG_LOG_MAXIMUM_LEVEL >= 4
     lv_display_add_event_cb(lcd->base.lv_disp, lcd_display_perf_event_cb,
                             LV_EVENT_FLUSH_START, lcd);
     lv_display_add_event_cb(lcd->base.lv_disp, lcd_display_perf_event_cb,
@@ -1725,6 +1758,7 @@ static display_t *esp_xiaozhi_chat_display_create(esp_lcd_panel_io_handle_t pane
                             LV_EVENT_FLUSH_WAIT_FINISH, lcd);
     lv_display_add_event_cb(lcd->base.lv_disp, lcd_display_perf_event_cb,
                             LV_EVENT_REFR_READY, lcd);
+#endif
     esp_xiaozhi_chat_display_setup_ui(lcd);
 
     /* Register a POINTER input device that reads the raw touch state from
@@ -1751,6 +1785,7 @@ void lvgl_port_touch_mirror_read(lv_indev_t *indev, lv_indev_data_t *data)
     int x = -1, y = -1;
     bool pressed = false;
     ui_touch_get_pos(&x, &y, &pressed);
+    app_memory_lvgl_read(pressed);
     /* LVGL sends one final RELEASED event through the slider. Keep the last
      * valid point for that event; using (0, 0) makes every drag snap to zero. */
     data->point.x = x >= 0 ? (lv_coord_t)x : 0;

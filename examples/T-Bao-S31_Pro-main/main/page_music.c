@@ -45,7 +45,7 @@
 #include "launcher_icons.h"
 
 LV_FONT_DECLARE(font_awesome_20_4);
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 #define BG      lv_color_black()
@@ -851,7 +851,7 @@ static void build_playlist(void)
         lv_label_set_text(l, disp);
         lv_obj_set_width(l, LV_HOR_RES - 92);
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_font(l, &font_puhui_16_4, 0);
+        lv_obj_set_style_text_font(l, &font_puhui_16_1, 0);
         lv_obj_set_style_text_color(l, selected ? FG : DIM, 0);
         lv_obj_align(l, LV_ALIGN_LEFT_MID, 40, 0);
     }
@@ -859,7 +859,7 @@ static void build_playlist(void)
         lv_obj_t *empty = lv_label_create(s_list);
         lv_label_set_text(empty,
                           app_language_text("SD卡中没有音乐", "No music on SD card"));
-        lv_obj_set_style_text_font(empty, &font_puhui_16_4, 0);
+        lv_obj_set_style_text_font(empty, &font_puhui_16_1, 0);
         lv_obj_set_style_text_color(empty, DIM, 0);
         lv_obj_set_width(empty, LV_HOR_RES - 40);
         lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
@@ -1009,7 +1009,7 @@ esp_err_t page_music_on_enter(void)
     s_lyric_prev = lv_label_create(root);
     lv_obj_set_width(s_lyric_prev, LV_HOR_RES - 176);
     lv_obj_set_height(s_lyric_prev, 18);
-    lv_obj_set_style_text_font(s_lyric_prev, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_lyric_prev, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_lyric_prev, DIM, 0);
     lv_obj_set_style_text_opa(s_lyric_prev, LV_OPA_70, 0);
     lv_obj_set_style_text_align(s_lyric_prev, LV_TEXT_ALIGN_CENTER, 0);
@@ -1019,7 +1019,7 @@ esp_err_t page_music_on_enter(void)
     s_lyric = lv_label_create(root);
     lv_obj_set_width(s_lyric, LV_HOR_RES - 176);
     lv_obj_set_height(s_lyric, 26);
-    lv_obj_set_style_text_font(s_lyric, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_lyric, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_lyric, FG, 0);
     lv_obj_set_style_text_align(s_lyric, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_lyric, LV_ALIGN_TOP_LEFT, 164, 126);
@@ -1028,7 +1028,7 @@ esp_err_t page_music_on_enter(void)
     s_lyric_next = lv_label_create(root);
     lv_obj_set_width(s_lyric_next, LV_HOR_RES - 176);
     lv_obj_set_height(s_lyric_next, 18);
-    lv_obj_set_style_text_font(s_lyric_next, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_lyric_next, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_lyric_next, DIM, 0);
     lv_obj_set_style_text_opa(s_lyric_next, LV_OPA_70, 0);
     lv_obj_set_style_text_align(s_lyric_next, LV_TEXT_ALIGN_CENTER, 0);
@@ -1056,7 +1056,7 @@ esp_err_t page_music_on_enter(void)
 
     s_time = lv_label_create(root);
     lv_obj_set_width(s_time, MUSIC_PROGRESS_WIDTH);
-    lv_obj_set_style_text_font(s_time, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_time, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_time, DIM, 0);
     lv_obj_set_style_text_align(s_time, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_time, LV_ALIGN_TOP_MID, 0, 210);
@@ -1102,7 +1102,7 @@ esp_err_t page_music_on_enter(void)
 
     lv_obj_t *library_text = lv_label_create(s_library_button);
     lv_label_set_text(library_text, app_language_text("曲库", "Library"));
-    lv_obj_set_style_text_font(library_text, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(library_text, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(library_text, FG, 0);
 
     /* --- Library selector layer --- */

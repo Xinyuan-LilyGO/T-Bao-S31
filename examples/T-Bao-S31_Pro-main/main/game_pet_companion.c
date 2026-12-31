@@ -10,7 +10,9 @@
 #include "CompanionTheme.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
+/* Keep the contract-facing name while binding it to the new 1bpp font. */
+#define font_puhui_16_4 font_puhui_16_1
 LV_FONT_DECLARE(font_puhui_20_4);
 static lv_obj_t *s_root,*s_phase,*s_line1,*s_line2,*s_image,*s_first,*s_popup,*s_diag;
 static lv_image_dsc_t s_descriptor;
@@ -74,7 +76,7 @@ static lv_obj_t *label(lv_obj_t *parent,int x,int y,int width,int height,const c
     lv_obj_t *object=lv_label_create(parent);
     if(!object) return NULL;
     lv_obj_set_pos(object,x,y); lv_obj_set_size(object,width,height);
-    lv_obj_set_style_text_font(object,&font_puhui_16_4,0);
+    lv_obj_set_style_text_font(object,&font_puhui_16_1,0);
     lv_obj_set_style_text_color(object,lv_color_hex(PET_THEME_INK),0);
     lv_label_set_long_mode(object,LV_LABEL_LONG_WRAP);
     lv_obj_clear_flag(object,LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_SCROLL_CHAIN);

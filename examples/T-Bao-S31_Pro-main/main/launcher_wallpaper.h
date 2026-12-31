@@ -1,10 +1,6 @@
-/*
- * SPDX-License-Identifier: Apache-2.0
- *
- * 供应用桌面使用的固定 320x320 RGB565 壁纸。
- */
 #pragma once
 
+#include "esp_err.h"
 #include "lvgl.h"
 
 #define LAUNCHER_WALLPAPER_W 320
@@ -14,7 +10,9 @@
 extern "C" {
 #endif
 
-extern const lv_image_dsc_t launcher_wallpaper;
+/* The descriptor owns a PSRAM decode buffer initialized on first use. */
+esp_err_t launcher_wallpaper_prepare(void);
+extern lv_image_dsc_t launcher_wallpaper;
 
 #ifdef __cplusplus
 }

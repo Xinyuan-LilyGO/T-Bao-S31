@@ -393,6 +393,7 @@ static esp_err_t read_sample(battery_monitor_state_t *state)
         ESP_LOGW(TAG,
                  "ADC configuration lost: REG15=0x%02X REG16=0x%02X; reinitializing",
                  adc[0], adc[1]);
+        app_memory_log_event("battery_adc_configuration_lost");
     }
 
     state->ibus_ma = decode_ibus(adc[2], adc[3]);

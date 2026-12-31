@@ -72,6 +72,7 @@ typedef mbedtls_aes_context esp_xiaozhi_chat_aes_ctr_context_t;
 #endif
 
 /* Internal sync bits: server hello received, receive enabled, shutdown, task exited */
+#define ESP_XIAOZHI_CHAT_LINK_LOST             (1 << 1)
 #define ESP_XIAOZHI_CHAT_SERVER_HELLO          (1 << 0) /*!< Server hello received */
 #define ESP_XIAOZHI_CHAT_RECV_RECEIVE_ENABLED  (1 << 1) /*!< Receive enabled */
 #define ESP_XIAOZHI_CHAT_RECV_SHUTDOWN         (1 << 2) /*!< Shutdown */
@@ -726,6 +727,9 @@ static esp_err_t esp_xiaozhi_chat_disconnected_handler(esp_xiaozhi_transport_han
     ESP_RETURN_ON_FALSE(xiaozhi_chat, ESP_ERR_INVALID_ARG, TAG, "Invalid handle");
 
     xiaozhi_chat->chat_connected = false;
+    if (!xiaozhi_chat->use_mqtt) {
+        xEventGroupSetBits(xiaozhi_chat->event_group_handle, ESP_XIAOZHI_CHAT_LINK_LOST);
+    }
 
     esp_event_post(ESP_XIAOZHI_CHAT_EVENTS, ESP_XIAOZHI_CHAT_EVENT_DISCONNECTED, NULL, 0, portMAX_DELAY);
 
@@ -1573,9 +1577,13 @@ esp_err_t esp_xiaozhi_chat_open_audio_channel(esp_xiaozhi_chat_handle_t chat_hd,
 
     xiaozhi_chat->error_occurred = false;
     memset(xiaozhi_chat->session_id, 0, sizeof(xiaozhi_chat->session_id));
-    xEventGroupClearBits(xiaozhi_chat->event_group_handle, ESP_XIAOZHI_CHAT_SERVER_HELLO);
+    const EventBits_t hello_bits = ESP_XIAOZHI_CHAT_SERVER_HELLO | ESP_XIAOZHI_CHAT_LINK_LOST;
+    xEventGroupClearBits(xiaozhi_chat->event_group_handle, hello_bits);
 
-    ret = esp_xiaozhi_transport_send_text(xiaozhi_chat->mcp_chat_handle, message);
+    ret = esp_xiaozhi_transport_start_connection(xiaozhi_chat->mcp_chat_handle);
+    if (ret == ESP_OK) {
+        ret = esp_xiaozhi_transport_send_text(xiaozhi_chat->mcp_chat_handle, message);
+    }
     if (message_allocated) {
         free(message);
     }
@@ -1586,7 +1594,12 @@ esp_err_t esp_xiaozhi_chat_open_audio_channel(esp_xiaozhi_chat_handle_t chat_hd,
         return ret;
     }
 
-    EventBits_t bits = xEventGroupWaitBits(xiaozhi_chat->event_group_handle, ESP_XIAOZHI_CHAT_SERVER_HELLO, pdTRUE, pdFALSE, pdMS_TO_TICKS(10000));
+    EventBits_t bits = xEventGroupWaitBits(xiaozhi_chat->event_group_handle, hello_bits,
+                                          pdTRUE, pdFALSE, pdMS_TO_TICKS(10000));
+    if (bits & ESP_XIAOZHI_CHAT_LINK_LOST) {
+        esp_xiaozhi_chat_abort_audio_open(xiaozhi_chat);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!(bits & ESP_XIAOZHI_CHAT_SERVER_HELLO)) {
         esp_xiaozhi_chat_abort_audio_open(xiaozhi_chat);
         ESP_LOGW(TAG, "Failed to receive server hello");
