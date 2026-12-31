@@ -12,7 +12,7 @@
 #include "ui_page_style.h"
 #include "launcher_icons.h"
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 typedef struct {
@@ -73,7 +73,7 @@ static void add_emotion_button(lv_obj_t *grid, const emotion_item_t *item,
 
     lv_obj_t *name = lv_label_create(button);
     lv_label_set_text(name, item->name);
-    lv_obj_set_style_text_font(name, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(name, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(name, lv_color_hex(0x6E6E73), 0);
 
     lv_obj_t *label = lv_label_create(button);
@@ -123,7 +123,7 @@ esp_err_t page_emotion_on_enter(void)
 
     s_selected_label = lv_label_create(root);
     lv_obj_set_width(s_selected_label, LV_HOR_RES - 16);
-    lv_obj_set_style_text_font(s_selected_label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_selected_label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_align(s_selected_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(s_selected_label, lv_color_hex(0x6E6E73), 0);
     lv_label_set_text_fmt(s_selected_label,

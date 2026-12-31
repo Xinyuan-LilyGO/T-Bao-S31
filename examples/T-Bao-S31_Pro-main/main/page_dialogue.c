@@ -22,7 +22,7 @@
 #include "launcher_icons.h"
 
 LV_FONT_DECLARE(font_puhui_20_4);
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 
 /* Layout constants (360px wide round panel). */
 #define BUBBLE_MAX_W   (LV_HOR_RES - 28)
@@ -142,7 +142,7 @@ esp_err_t page_dialogue_on_enter(void)
     s_status = lv_label_create(root);
     lv_label_set_text(s_status, app_language_text("就绪", "Ready"));
     lv_obj_set_width(s_status, LV_HOR_RES - 20);
-    lv_obj_set_style_text_font(s_status, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_status, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_status, lv_color_hex(0x8C9AA3), 0);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, 55);

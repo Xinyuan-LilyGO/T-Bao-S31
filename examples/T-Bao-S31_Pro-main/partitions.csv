@@ -1,13 +1,9 @@
 # ESP-IDF Partition Table -- ESP-VoCat-S31 (16 MB flash)
 #
-# The current 360x360 Espressif emote bundle is about 2.7 MB and needs a
-# dedicated read-only data partition. The boot splash is stored separately so
-# the application can load it without enlarging the factory slot. Both data
-# partitions below are sized from the current generated payloads with a small
-# alignment margin; the recovered space is added to the factory slot. This build
-# never performs an OTA update (it only reads esp_ota_get_running_partition()
-# for the device-info report), so the app uses one oversized factory slot
-# within the 16 MB flash.
+# The 360x360 emote bundle is now about 1.7 MB: the emote label uses the
+# 14px/1bpp font and launcher images are stored as compressed asset files.
+# Keep a dedicated read-only data partition. The boot splash is stored
+# separately so the app can load it without enlarging the factory slot.
 #
 # Name,   Type, SubType, Offset,    Size,     Flags
 # NVS enlarged 16K -> 64K: the chat-history store overwrites keys in NVS, and
@@ -20,7 +16,8 @@ phy_init, data, phy,     0x1b000,   0x1000,
 # One WakeNet model (你好小智) needs about 285 KiB; keep 288 KiB with alignment margin.
 # Move factory earlier so the removed model space is absorbed by the app slot.
 model,    data, spiffs,  0x1c000,   0x48000,
-factory,  app,  factory, 0x70000,   0xC62000,
-# The duplicate emote wake model is removed; retain the remaining assets.
-assets,   data, spiffs,  0xCD2000,  0x256000,
+factory,  app,  factory, 0x70000,   0xD01000,
+# Keep at least 64 KiB above the current generated assets.bin size; recovered
+# space is assigned to factory while welcome remains at 0xF28000.
+assets,   data, spiffs,  0xD71000,  0x1B7000,
 welcome,  data, 0x40,    0xF28000,  0x0D8000,

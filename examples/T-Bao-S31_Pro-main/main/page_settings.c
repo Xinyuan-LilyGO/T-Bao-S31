@@ -23,7 +23,7 @@
 #include "wifi_provisioning.h"
 
 LV_FONT_DECLARE(font_awesome_20_4);
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 #define SETTINGS_TEXT       0xF4F7F8
@@ -212,7 +212,7 @@ static lv_obj_t *make_navigation_card(lv_obj_t *parent,
         add_card_event_bubble(title_label);
     }
 
-    lv_obj_t *status_label = make_label(card, status, &font_puhui_16_4,
+    lv_obj_t *status_label = make_label(card, status, &font_puhui_16_1,
                                         SETTINGS_MUTED);
     if (status_label != NULL) {
         lv_obj_set_width(status_label, SETTINGS_CARD_WIDTH - 110);
@@ -276,7 +276,7 @@ static lv_obj_t *create_section(lv_obj_t *parent, const char *title,
     lv_obj_set_style_pad_all(card, 0, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
 
-    lv_obj_t *heading = make_label(card, title, &font_puhui_16_4, SETTINGS_BLUE);
+    lv_obj_t *heading = make_label(card, title, &font_puhui_16_1, SETTINGS_BLUE);
     if (heading != NULL) {
         lv_obj_set_pos(heading, 12, 8);
     }
@@ -305,7 +305,7 @@ static lv_obj_t *make_action_button(lv_obj_t *parent, int y,
     lv_obj_set_size(button, LV_HOR_RES - 64, 42);
     lv_obj_set_pos(button, 12, y);
     ui_page_style_button(button, color, 0x30343A, 9);
-    lv_obj_t *label = make_label(button, text, &font_puhui_16_4,
+    lv_obj_t *label = make_label(button, text, &font_puhui_16_1,
                                  SETTINGS_TEXT);
     if (label != NULL) {
         lv_obj_center(label);
@@ -326,7 +326,7 @@ static lv_obj_t *make_language_button(lv_obj_t *parent, int y,
     ui_page_style_button(button,
                          app_language_get() == language ? SETTINGS_BLUE : SETTINGS_CARD_BG,
                          SETTINGS_CARD_DOWN, 9);
-    lv_obj_t *label = make_label(button, text, &font_puhui_16_4,
+    lv_obj_t *label = make_label(button, text, &font_puhui_16_1,
                                  SETTINGS_TEXT);
     if (label != NULL) {
         lv_obj_center(label);
@@ -373,13 +373,13 @@ static lv_obj_t *make_slider(lv_obj_t *parent, settings_slider_t kind,
                              int y, const char *title, int min, int max,
                              int value)
 {
-    lv_obj_t *label = make_label(parent, title, &font_puhui_16_4,
+    lv_obj_t *label = make_label(parent, title, &font_puhui_16_1,
                                  SETTINGS_TEXT);
     if (label != NULL) {
         lv_obj_set_pos(label, 12, y);
     }
 
-    lv_obj_t *value_label = make_label(parent, "", &font_puhui_16_4,
+    lv_obj_t *value_label = make_label(parent, "", &font_puhui_16_1,
                                        SETTINGS_BLUE);
     if (value_label != NULL) {
         lv_obj_set_width(value_label, 48);
@@ -447,12 +447,12 @@ static void build_display_section(void)
                 esp_xiaozhi_chat_app_get_volume());
 
     lv_obj_t *sound_label = make_label(card, "界面提示音",
-                                       &font_puhui_16_4, SETTINGS_TEXT);
+                                       &font_puhui_16_1, SETTINGS_TEXT);
     if (sound_label != NULL) {
         lv_obj_set_pos(sound_label, 12, 165);
     }
     lv_obj_t *sound_hint = make_label(card, "点击与页面切换反馈",
-                                      &font_puhui_16_4, SETTINGS_MUTED);
+                                      &font_puhui_16_1, SETTINGS_MUTED);
     if (sound_hint != NULL) {
         lv_obj_set_pos(sound_hint, 12, 186);
     }
@@ -723,33 +723,33 @@ static void build_battery_detail(void)
         lv_label_set_long_mode(s_battery_status, LV_LABEL_LONG_DOT);
         lv_obj_set_pos(s_battery_status, 12, 45);
     }
-    s_battery_percent = make_label(card, "电量：--", &font_puhui_16_4,
+    s_battery_percent = make_label(card, "电量：--", &font_puhui_16_1,
                                    SETTINGS_TEXT);
     if (s_battery_percent != NULL) {
         lv_obj_set_pos(s_battery_percent, 12, 75);
     }
-    s_battery_voltage = make_label(card, "电池电压：--", &font_puhui_16_4,
+    s_battery_voltage = make_label(card, "电池电压：--", &font_puhui_16_1,
                                    SETTINGS_TEXT);
     if (s_battery_voltage != NULL) {
         lv_obj_set_pos(s_battery_voltage, 12, 102);
     }
-    s_battery_input = make_label(card, "输入电压：--", &font_puhui_16_4,
+    s_battery_input = make_label(card, "输入电压：--", &font_puhui_16_1,
                                  SETTINGS_TEXT);
     if (s_battery_input != NULL) {
         lv_obj_set_pos(s_battery_input, 12, 129);
     }
-    s_battery_phase = make_label(card, "充电阶段：--", &font_puhui_16_4,
+    s_battery_phase = make_label(card, "充电阶段：--", &font_puhui_16_1,
                                  SETTINGS_TEXT);
     if (s_battery_phase != NULL) {
         lv_obj_set_pos(s_battery_phase, 12, 156);
     }
-    s_battery_fault = make_label(card, "故障码：--", &font_puhui_16_4,
+    s_battery_fault = make_label(card, "故障码：--", &font_puhui_16_1,
                                  SETTINGS_TEXT);
     if (s_battery_fault != NULL) {
         lv_obj_set_pos(s_battery_fault, 12, 183);
     }
     s_battery_detail = make_label(card, "等待充电监测数据",
-                                  &font_puhui_16_4, SETTINGS_MUTED);
+                                  &font_puhui_16_1, SETTINGS_MUTED);
     if (s_battery_detail != NULL) {
         lv_obj_set_width(s_battery_detail, SETTINGS_CARD_WIDTH - 24);
         lv_obj_set_height(s_battery_detail, 38);
@@ -780,7 +780,7 @@ static void build_language_detail(void)
         return;
     }
     lv_obj_t *hint = make_label(card, "选择语言 / Choose language",
-                                &font_puhui_16_4, SETTINGS_MUTED);
+                                &font_puhui_16_1, SETTINGS_MUTED);
     if (hint != NULL) {
         lv_obj_set_pos(hint, 12, 40);
     }
@@ -824,7 +824,7 @@ static void build_wlan_detail(void)
         return;
     }
 
-    s_wifi_status = make_label(card, "WiFi 检测中", &font_puhui_16_4,
+    s_wifi_status = make_label(card, "WiFi 检测中", &font_puhui_16_1,
                                SETTINGS_TEXT);
     if (s_wifi_status != NULL) {
         lv_obj_set_width(s_wifi_status, LV_HOR_RES - 58);
@@ -849,7 +849,7 @@ static void build_bluetooth_detail(void)
         lv_obj_set_pos(status, 12, 47);
     }
     lv_obj_t *detail = make_label(card, "蓝牙管理功能未接入当前应用",
-                                  &font_puhui_16_4, SETTINGS_MUTED);
+                                  &font_puhui_16_1, SETTINGS_MUTED);
     if (detail != NULL) {
         lv_obj_set_width(detail, SETTINGS_CARD_WIDTH - 24);
         lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
@@ -864,7 +864,7 @@ static void build_ai_detail(void)
         return;
     }
 
-    s_xiaozhi_status = make_label(card, "准备中", &font_puhui_16_4,
+    s_xiaozhi_status = make_label(card, "准备中", &font_puhui_16_1,
                                   SETTINGS_MUTED);
     if (s_xiaozhi_status != NULL) {
         lv_obj_set_width(s_xiaozhi_status, SETTINGS_CARD_WIDTH - 24);
@@ -915,18 +915,18 @@ static void build_device_section(void)
         return;
     }
 
-    lv_obj_t *sd_label = make_label(card, "SD 卡", &font_puhui_16_4,
+    lv_obj_t *sd_label = make_label(card, "SD 卡", &font_puhui_16_1,
                                     SETTINGS_TEXT);
     if (sd_label != NULL) {
         lv_obj_set_pos(sd_label, 12, 41);
     }
-    s_sd_status = make_label(card, "检测中", &font_puhui_16_4, SETTINGS_BLUE);
+    s_sd_status = make_label(card, "检测中", &font_puhui_16_1, SETTINGS_BLUE);
     if (s_sd_status != NULL) {
         lv_obj_set_width(s_sd_status, 118);
         lv_obj_set_style_text_align(s_sd_status, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_pos(s_sd_status, SETTINGS_CARD_WIDTH - 130, 41);
     }
-    s_sd_capacity = make_label(card, "", &font_puhui_16_4, SETTINGS_MUTED);
+    s_sd_capacity = make_label(card, "", &font_puhui_16_1, SETTINGS_MUTED);
     if (s_sd_capacity != NULL) {
         lv_obj_set_width(s_sd_capacity, LV_HOR_RES - 58);
         lv_label_set_long_mode(s_sd_capacity, LV_LABEL_LONG_DOT);
@@ -934,13 +934,13 @@ static void build_device_section(void)
     }
 
     s_firmware_version = make_label(card, "固件版本：未知",
-                                    &font_puhui_16_4, SETTINGS_TEXT);
+                                    &font_puhui_16_1, SETTINGS_TEXT);
     if (s_firmware_version != NULL) {
         lv_obj_set_width(s_firmware_version, LV_HOR_RES - 58);
         lv_label_set_long_mode(s_firmware_version, LV_LABEL_LONG_DOT);
         lv_obj_set_pos(s_firmware_version, 12, 94);
     }
-    s_build_time = make_label(card, "", &font_puhui_16_4, SETTINGS_MUTED);
+    s_build_time = make_label(card, "", &font_puhui_16_1, SETTINGS_MUTED);
     if (s_build_time != NULL) {
         lv_obj_set_width(s_build_time, LV_HOR_RES - 58);
         lv_label_set_long_mode(s_build_time, LV_LABEL_LONG_DOT);
@@ -1147,7 +1147,7 @@ static void show_confirmation(settings_action_t action,
         lv_obj_set_pos(title_label, 0, 0);
     }
     lv_obj_t *detail_label = make_label(dialog, detail,
-                                        &font_puhui_16_4, SETTINGS_TEXT);
+                                        &font_puhui_16_1, SETTINGS_TEXT);
     if (detail_label != NULL) {
         lv_obj_set_width(detail_label, LV_HOR_RES - 68);
         lv_obj_set_height(detail_label, 60);
@@ -1160,7 +1160,7 @@ static void show_confirmation(settings_action_t action,
     lv_obj_set_pos(cancel, 2, 112);
     ui_page_style_button(cancel, 0x151E24, 0x202B32, 8);
     lv_obj_t *cancel_text = make_label(cancel, "取消",
-                                       &font_puhui_16_4, SETTINGS_TEXT);
+                                       &font_puhui_16_1, SETTINGS_TEXT);
     if (cancel_text != NULL) {
         lv_obj_center(cancel_text);
     }
@@ -1171,7 +1171,7 @@ static void show_confirmation(settings_action_t action,
     lv_obj_align(confirm, LV_ALIGN_BOTTOM_RIGHT, -2, -2);
     ui_page_style_button(confirm, accent, 0x30343A, 8);
     lv_obj_t *confirm_text = make_label(confirm, "确认",
-                                        &font_puhui_16_4, SETTINGS_TEXT);
+                                        &font_puhui_16_1, SETTINGS_TEXT);
     if (confirm_text != NULL) {
         lv_obj_center(confirm_text);
     }
@@ -1321,7 +1321,7 @@ esp_err_t page_settings_on_enter(void)
     s_last_refresh_ms = 0;
     s_back_button = make_settings_back_button(s_root);
     settings_render_view();
-    s_notice = make_label(s_root, "", &font_puhui_16_4, SETTINGS_MUTED);
+    s_notice = make_label(s_root, "", &font_puhui_16_1, SETTINGS_MUTED);
     if (s_notice != NULL) {
         lv_obj_set_width(s_notice, LV_HOR_RES - 24);
         lv_obj_set_style_text_align(s_notice, LV_TEXT_ALIGN_CENTER, 0);

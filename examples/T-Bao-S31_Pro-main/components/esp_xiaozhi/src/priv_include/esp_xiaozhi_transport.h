@@ -81,6 +81,9 @@ esp_err_t esp_xiaozhi_transport_start(esp_xiaozhi_transport_handle_t handle, boo
  */
 esp_err_t esp_xiaozhi_transport_stop(esp_xiaozhi_transport_handle_t handle);
 
+/** Open the lazy WebSocket only for a new hello. MQTT is already running. */
+esp_err_t esp_xiaozhi_transport_start_connection(esp_xiaozhi_transport_handle_t handle);
+
 /**
  * @brief Stop only the current WebSocket session while keeping the transport
  *        configuration and callbacks available for the next wake.

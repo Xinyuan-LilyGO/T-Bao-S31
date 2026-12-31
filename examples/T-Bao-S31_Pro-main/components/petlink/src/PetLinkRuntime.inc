@@ -473,7 +473,13 @@ void Endpoint::poll() {
   }
   const uint8_t action=__atomic_exchange_n(&eventCommand_,0,__ATOMIC_ACQ_REL);
   if(action) interaction(action,now);
-  if(car_ && elapsed(now,lastTx_,100)) {
+  // state_ still holds the previous poll's published link/lease fields.
+  // For short keyboard taps, acknowledge STOP (new epoch) and RELEASE
+  // (unlocked) on the transition, not on two separate 100 ms status ticks.
+  const bool keyboard=profile_==Profile::Keyboard;
+  const bool epochChanged=sceneEpoch_!=state_.sceneEpoch;
+  const bool keyboardStatus=keyboard && (!state_.connected || epochChanged || lease_.locked!=state_.locked);
+  if(car_ && (keyboardStatus || elapsed(now,lastTx_,100))) {
     lastTx_=now;
     uint8_t status[44]{}; put64(status,boot_); put64(status+8,lease_.token); put32(status+16,streams_[0]);
     put16(status+20,uint16_t(state_.linear)); put16(status+22,uint16_t(state_.angular));
@@ -484,7 +490,11 @@ void Endpoint::poll() {
     put32(status+40,sceneEpoch_);
     send(Type::Status,status,44);
   }
-  if(!car_ && elapsed(now,lastControlTx_,40)) {
+  // On a fresh grant send the mandatory zero frame immediately. Subsequent
+  // keyboard frames follow the 20 ms motor tick; other profiles stay at 40 ms.
+  const bool keyboardControl=keyboard && held_ && lease_.token && !needRelease_ &&
+                             (firstControl_ || elapsed(now,lastControlTx_,20));
+  if(!car_ && (keyboardControl || elapsed(now,lastControlTx_,40))) {
     lastControlTx_=now;
     if(held_ && lease_.token && !needRelease_) {
       uint8_t control[16]{}; put64(control,lease_.token);
@@ -498,7 +508,11 @@ void Endpoint::poll() {
       if(!armFirstSeq_) armFirstSeq_=seq_;
     }
   }
-  if(!car_ && !held_ && (releasePending_ || lease_.locked) && elapsed(now,lastRelease_,150)) {
+  // A RELEASE sent before the car's STOP acknowledgement has the old epoch.
+  // Respond again as soon as the new epoch arrives, even on consecutive taps.
+  const bool releaseDue=keyboard ? (epochChanged || elapsed(now,lastRelease_,40))
+                                 : elapsed(now,lastRelease_,150);
+  if(!car_ && !held_ && (releasePending_ || lease_.locked) && releaseDue) {
     uint8_t release[4]; put32(release,sceneEpoch_);
     send(Type::Release,release,4); lastRelease_=now; releasePending_=false;
   }

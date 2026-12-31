@@ -1,5 +1,6 @@
 set(SOURCES "esp_xiaozhi_chat_app.c" "esp_xiaozhi_chat_display.c" "app_main.c" "wifi_provisioning.c" "app_audio_dsp.c"
             "app_chat_history.c" "app_sfx.c" "app_camera.c" "http_preview.c"             "app_music_player.c"
+             "app_flash_assets.c"
              "app_sdcard.c"
              "app_mp4_demux.c" "app_avi_demux.c" "app_video_overlay.c" "app_video_player.c"
              "app_recorder.c"
@@ -10,7 +11,7 @@ set(SOURCES "esp_xiaozhi_chat_app.c" "esp_xiaozhi_chat_display.c" "app_main.c" "
              "face_target_tracker.c" "face_follow_controller.c" "app_face_follow.cpp"
              "tbao_s31_board.c"
             "actuator_control.cpp" "app_petlink.cpp" "game_pet_companion.c" "pet_companion_avatar.cpp"
-            "game_glass_control.c" "glass_companion_avatar.cpp" "app_glass_ble.cpp"
+            "game_keyboard_drive.c" "game_glass_control.c" "glass_companion_avatar.cpp" "app_glass_ble.cpp"
             "motion_math.c" "motion_calibration.c" "motion_manager.c" "motion_behavior.c" "motion_serial_debug.c" "motion_mcp.c" "motion_web_server.cpp"
             "muyu_gif.c" "launcher_icons.c" "launcher_wallpaper.c"
             "ui_touch.c" "ui_page_manager.c" "ui_control_center.c" "ui_page_style.c"
@@ -65,6 +66,7 @@ idf_component_register(SRCS ${SOURCES}
                          bt
                        PRIV_REQUIRES
                          esp_app_format
+                         esp_driver_tsens
                        WHOLE_ARCHIVE
                       )
 

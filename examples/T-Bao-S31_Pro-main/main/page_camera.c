@@ -33,7 +33,7 @@
 
 #define TAG "PAGE_CAMERA"
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 
 #define PREVIEW_TASK_STACK (12 * 1024)
 /* Poll faster than the camera frame interval (~47 ms at 21 fps) so every new
@@ -42,7 +42,7 @@ LV_FONT_DECLARE(font_puhui_16_4);
 #define PREVIEW_POLL_MS    20
 
 static lv_obj_t *s_canvas;
-static lv_color16_t *s_canvas_buf;
+static uint8_t *s_canvas_buf;
 static lv_obj_t *s_status;
 static lv_obj_t *s_ip_label;
 
@@ -115,9 +115,15 @@ static void preview_task(void *arg)
                                             (uint32_t)(esp_timer_get_time() / 1000));
             }
             if (s_preview_running && lvgl_port_lock(1000)) {
-                if (s_canvas != NULL && s_canvas_buf != NULL) {
-                    memcpy(s_canvas_buf, output, CAM_PREVIEW_BYTES);
-                    lv_obj_invalidate(s_canvas);
+                if (s_preview_running && s_canvas != NULL && s_canvas_buf != NULL) {
+                    /* Both frames are aligned PSRAM. Rebind under the LVGL
+                     * lock; only the retired frame may be decoded into or
+                     * freed by this worker. LCD DMA uses LVGL draw buffers. */
+                    uint8_t *retired = s_canvas_buf;
+                    s_canvas_buf = output;
+                    lv_canvas_set_buffer(s_canvas, s_canvas_buf, CAM_PREVIEW_W,
+                                         CAM_PREVIEW_H, LV_COLOR_FORMAT_RGB565);
+                    output = retired;
                 }
                 lvgl_port_unlock();
             }
@@ -168,7 +174,7 @@ static void build_preview(void)
     ui_page_make_header_image(root, &launcher_icon_camera, "摄像头", "实时预览");
 
     s_status = lv_label_create(root);
-    lv_obj_set_style_text_font(s_status, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_status, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_status, lv_color_hex(0xF4F7F8), 0);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(s_status, LV_HOR_RES - 24);
@@ -176,7 +182,7 @@ static void build_preview(void)
     lv_label_set_text(s_status, app_language_text("预览启动中...", "Starting preview..."));
 
     s_ip_label = lv_label_create(root);
-    lv_obj_set_style_text_font(s_ip_label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_ip_label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_ip_label, lv_color_hex(0xFFB26B), 0);
     lv_obj_set_style_text_align(s_ip_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_width(s_ip_label, LV_HOR_RES - 24);

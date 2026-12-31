@@ -113,6 +113,10 @@ static char *TAG = "ESP_XIAOZHI_CHAT_APP";
 #define ESP_XIAOZHI_CHAT_APP_AUDIO_READ_MAX_ERRORS 200
 #define XIAOZHI_WAKE_RETRY_INITIAL_MS 2000U
 #define XIAOZHI_WAKE_RETRY_MAX_MS 10000U
+/* A single realtime frame may be lost while the TX lock is occupied by a
+ * control/MCP frame. Keep the conversation alive for a bounded number of such
+ * timeouts; only a persistent failure closes the audio session. */
+#define XIAOZHI_AUDIO_SEND_MAX_TRANSIENT_ERRORS 5U
 
 /* Keep the WebSocket event task free of the blocking audio FIFO. The protocol
  * can deliver a short burst of compressed frames faster than the decoder can
@@ -123,7 +127,7 @@ static char *TAG = "ESP_XIAOZHI_CHAT_APP";
 #define XIAOZHI_TTS_STOP_SLOT 0xFFU
 #define XIAOZHI_TTS_CMD_RESET_FEEDER 0xFEU
 #define XIAOZHI_TTS_FEED_TASK_STACK (4 * 1024)
-#define XIAOZHI_TTS_FEED_TASK_PRIORITY 11
+#define XIAOZHI_TTS_FEED_TASK_PRIORITY 7
 #define XIAOZHI_TTS_CONTROL_POLL_MS 20U
 #define XIAOZHI_TTS_DRAIN_POLL_MS 20U
 #define XIAOZHI_TTS_DRAIN_TIMEOUT_MS 3000U
@@ -229,7 +233,7 @@ static volatile bool s_log_first_audio_frame = false;
  * that follow the greeting. The read thread keeps a rolling window of encoded
  * frames while idle; the window is frozen when a wake becomes pending and is
  * flushed once the audio channel handshake completes. */
-#define XIAOZHI_PREROLL_FRAME_COUNT 50U /* ~3 s at 60 ms/frame */
+#define XIAOZHI_PREROLL_FRAME_COUNT 32U /* ~1.9 s at 60 ms/frame, like upstream */
 static uint8_t *s_preroll_storage;
 static uint16_t s_preroll_lengths[XIAOZHI_PREROLL_FRAME_COUNT];
 static uint16_t s_preroll_head;
@@ -290,17 +294,18 @@ static void xiaozhi_preroll_capture(esp_xiaozhi_chat_app_t *app,
     xSemaphoreGive(s_preroll_mutex);
 }
 
-static void xiaozhi_preroll_flush(esp_xiaozhi_chat_app_t *app)
+static esp_err_t xiaozhi_preroll_flush(esp_xiaozhi_chat_app_t *app)
 {
     if (app == NULL || app->chat == 0 || s_preroll_storage == NULL ||
             s_preroll_mutex == NULL) {
-        return;
+        return ESP_OK;
     }
     xSemaphoreTake(s_preroll_mutex, portMAX_DELAY);
     const uint16_t count = s_preroll_count;
     const uint16_t start = (uint16_t)((s_preroll_head + XIAOZHI_PREROLL_FRAME_COUNT -
                                        count) % XIAOZHI_PREROLL_FRAME_COUNT);
     uint16_t sent = 0;
+    esp_err_t first_error = ESP_OK;
     for (uint16_t i = 0; i < count; ++i) {
         const uint16_t idx =
             (uint16_t)((start + i) % XIAOZHI_PREROLL_FRAME_COUNT);
@@ -314,6 +319,7 @@ static void xiaozhi_preroll_flush(esp_xiaozhi_chat_app_t *app)
                            (size_t)idx * ESP_XIAOZHI_CHAT_REC_READ_SIZE),
             len);
         if (ret != ESP_OK) {
+            first_error = ret;
             ESP_LOGW(TAG, "wake preroll send failed (%u/%u): %s",
                      (unsigned)i, (unsigned)count, esp_err_to_name(ret));
             break;
@@ -324,9 +330,11 @@ static void xiaozhi_preroll_flush(esp_xiaozhi_chat_app_t *app)
     s_preroll_head = 0;
     xSemaphoreGive(s_preroll_mutex);
     if (count > 0) {
-        ESP_LOGI(TAG, "wake preroll sent (%u/%u frames)", (unsigned)sent,
-                 (unsigned)count);
+        ESP_LOGI(TAG, "wake preroll sent (%u/%u frames)%s",
+                 (unsigned)sent, (unsigned)count,
+                 first_error == ESP_OK ? "" : " (stopped on error)");
     }
+    return first_error;
 }
 
 static void xiaozhi_preroll_deinit(void)
@@ -1475,18 +1483,22 @@ static void esp_xiaozhi_chat_app_audio_event(esp_xiaozhi_chat_event_t event, voi
     switch (event) {
     case ESP_XIAOZHI_CHAT_EVENT_CHAT_SPEECH_STARTED:
         ESP_LOGI(TAG, "chat start");
-        esp_xiaozhi_chat_display_set_status("Speaking...");
-        esp_xiaozhi_chat_display_set_emotion("confused");
+        /* TTS_STATE_START performs the single status/emotion update. Keep this
+         * event for the barge-in gate without issuing the same emote command
+         * twice from the WebSocket receive worker. */
         app_audio_bargein_set_playing(true);
         break;
     case ESP_XIAOZHI_CHAT_EVENT_CHAT_SPEECH_STOPPED:
         ESP_LOGI(TAG, "chat stop");
-        esp_xiaozhi_chat_display_set_status("Ready");
-        esp_xiaozhi_chat_display_set_emotion("neutral");
+        /* TTS_STATE_STOP normally owns the rearm. Keep a guarded fallback for
+         * servers that emit speech stop without a separate TTS stop message;
+         * the pending flag prevents a duplicate listen/start command. */
+        if (xiaozhi_chat_app != NULL &&
+                xiaozhi_chat_app_is_wakeuped(xiaozhi_chat_app) &&
+                !xiaozhi_chat_app_is_listen_rearm_pending(xiaozhi_chat_app)) {
+            (void)xiaozhi_chat_app_force_listen_rearm(xiaozhi_chat_app);
+        }
         app_audio_bargein_set_playing(false);
-        /* Rearm is owned by the TTS_STATE_STOP handler below; both events
-         * fire for the same server message and rearming twice sent a
-         * duplicate abort+listen pair. */
         break;
     case ESP_XIAOZHI_CHAT_EVENT_CHAT_TTS_STATE: {
         esp_xiaozhi_chat_tts_state_t *tts = (esp_xiaozhi_chat_tts_state_t *)event_data;
@@ -2284,14 +2296,22 @@ static void xiaozhi_audio_send_drain(esp_xiaozhi_chat_app_t *xiaozhi_chat_app)
          * behind an undrainable queue. */
         xiaozhi_audio_send_clear();
         esp_xiaozhi_chat_app_audio_error(send_ret);
-        if (send_ret == ESP_ERR_INVALID_STATE || send_ret == ESP_FAIL ||
-                send_ret == ESP_ERR_TIMEOUT) {
+        if (send_ret == ESP_ERR_TIMEOUT) {
+            ++xiaozhi_chat_app->audio_send_errors;
+            if (xiaozhi_chat_app->audio_send_errors <
+                    XIAOZHI_AUDIO_SEND_MAX_TRANSIENT_ERRORS) {
+                ESP_LOGW(TAG, "Temporary audio TX timeout (%d/%u); keeping session",
+                         xiaozhi_chat_app->audio_send_errors,
+                         (unsigned)XIAOZHI_AUDIO_SEND_MAX_TRANSIENT_ERRORS);
+                break;
+            }
+            ESP_LOGW(TAG, "Audio TX timeout persisted; closing conversation");
+        } else if (send_ret == ESP_ERR_INVALID_STATE || send_ret == ESP_FAIL) {
             xiaozhi_chat_app->audio_send_errors++;
         }
-        /* A failed write is a session boundary, including a TX-lock timeout.
+        /* A real write failure, or repeated timeouts, is a session boundary.
          * Stop microphone production before the recorder can refill the queue;
-         * the offline path then closes the stale audio channel and the next
-         * wake opens a fresh WebSocket session. */
+         * the offline path then closes the stale audio channel. */
         xiaozhi_chat_app_set_audio_send_blocked(xiaozhi_chat_app, true);
         xiaozhi_chat_app_set_transport_connected(xiaozhi_chat_app, false);
         xiaozhi_chat_app_set_wakeuped(xiaozhi_chat_app, false);
@@ -2520,7 +2540,15 @@ static void esp_xiaozhi_chat_app_audio_channel(void *pv)
                 /* Upstream sends the buffered wake-word audio before the
                  * detect message (CONFIG_SEND_WAKE_WORD_DATA); the server uses
                  * it for voice-print verification. */
-                xiaozhi_preroll_flush(xiaozhi_chat_app);
+                const esp_err_t preroll_ret =
+                    xiaozhi_preroll_flush(xiaozhi_chat_app);
+                if (preroll_ret != ESP_OK && preroll_ret != ESP_ERR_TIMEOUT) {
+                    /* A dead socket must not receive detect/start messages.
+                     * Keep wake_pending set so the offline path retries it. */
+                    ret = preroll_ret;
+                }
+            }
+            if (ret == ESP_OK) {
                 ret = esp_xiaozhi_chat_send_wake_word(
                     xiaozhi_chat_app->chat, "你好小智");
                 esp_xiaozhi_chat_app_audio_error(ret);
@@ -2588,16 +2616,21 @@ static void esp_xiaozhi_chat_app_audio_channel(void *pv)
                     /* Frames captured before TTS stop belong to the previous
                      * turn. Drop them before the next listen/start command. */
                     xiaozhi_audio_send_clear();
-                    /* Upstream sends a bare listen/start when the TTS turn
-                     * ends (Application::StartListeningAudio); the abort is
-                     * only for a real wake-word interrupt. This is safe to
-                     * evaluate now that the VAD barge-in churn during TTS has
-                     * been removed, so the server sees a clean Speaking ->
-                     * Listening transition. */
-                    ESP_LOGI(TAG, "listen rearm: sending listen start");
-                    esp_err_t ret = esp_xiaozhi_chat_send_start_listening(
+                    /* Some server sessions keep the previous Speaking state
+                     * for a short time after the TTS stop event. The active-wake
+                     * path already proves that abort + start reliably returns
+                     * this endpoint to Listening, so use the same explicit
+                     * boundary after playback has fully drained. */
+                    ESP_LOGI(TAG, "listen rearm: aborting previous speaking state");
+                    esp_err_t ret = esp_xiaozhi_chat_send_abort_speaking(
                         xiaozhi_chat_app->chat,
-                        ESP_XIAOZHI_CHAT_LISTENING_MODE_AUTO);
+                        ESP_XIAOZHI_CHAT_ABORT_SPEAKING_REASON_STOP_LISTENING);
+                    if (ret == ESP_OK) {
+                        ESP_LOGI(TAG, "listen rearm: sending listen start");
+                        ret = esp_xiaozhi_chat_send_start_listening(
+                            xiaozhi_chat_app->chat,
+                            ESP_XIAOZHI_CHAT_LISTENING_MODE_AUTO);
+                    }
                     esp_xiaozhi_chat_app_audio_error(ret);
                     if (ret == ESP_OK) {
                         /* Server is listening again: resume PCM production.
@@ -3202,7 +3235,7 @@ static esp_err_t esp_xiaozhi_chat_app_audio(esp_xiaozhi_chat_app_t *xiaozhi_chat
 
         if (esp_gmf_oal_thread_create(&xiaozhi_chat_app->read_thread, "audio_read",
                                       esp_xiaozhi_chat_app_audio_read, (void *)xiaozhi_chat_app,
-                                      3096, 12, false, 1) != ESP_GMF_ERR_OK) {
+                                      3096, 8, false, 1) != ESP_GMF_ERR_OK) {
             ret = ESP_FAIL;
             ESP_LOGE(TAG, "Failed to create audio read thread");
             break;
@@ -3210,7 +3243,7 @@ static esp_err_t esp_xiaozhi_chat_app_audio(esp_xiaozhi_chat_app_t *xiaozhi_chat
 
         if (esp_gmf_oal_thread_create(&xiaozhi_chat_app->audio_channel, "audio_channel",
                                       esp_xiaozhi_chat_app_audio_channel, (void *)xiaozhi_chat_app,
-                                      3096, 12, false, 1) != ESP_GMF_ERR_OK) {
+                                      3096, 8, false, 1) != ESP_GMF_ERR_OK) {
             ret = ESP_FAIL;
             ESP_LOGE(TAG, "Failed to create audio channel thread");
             break;
@@ -3470,16 +3503,34 @@ static esp_err_t xiaozhi_runtime_disable(void)
 static void xiaozhi_runtime_task(void *arg)
 {
     (void)arg;
-    const TickType_t diagnostics_wait =
+    const TickType_t diagnostics_period =
         CONFIG_APP_MEMORY_DIAGNOSTICS_INTERVAL_SECONDS > 0
             ? pdMS_TO_TICKS(CONFIG_APP_MEMORY_DIAGNOSTICS_INTERVAL_SECONDS * 1000U)
             : portMAX_DELAY;
+    app_memory_diagnostics_init();
+    TickType_t last_diagnostics = xTaskGetTickCount();
     app_memory_log_heap("runtime_ready");
     app_memory_log_current_task("runtime_ready");
 
     for (;;) {
+        /* AI 开关通知不重置采样周期。耗时操作结束后只补一份，不追赶刷屏。 */
+        const TickType_t elapsed = xTaskGetTickCount() - last_diagnostics;
+        TickType_t diagnostics_wait = portMAX_DELAY;
+        if (diagnostics_period != portMAX_DELAY) {
+            const TickType_t remaining = elapsed >= diagnostics_period ? 0 : diagnostics_period - elapsed;
+            /* 短超时只读取时钟和温度，堆扫描与串口输出仍按原周期执行。 */
+            const TickType_t probe_period = pdMS_TO_TICKS(250);
+            diagnostics_wait = remaining < probe_period ? remaining : probe_period;
+        }
         /* 超时仅采样，不重试 ERROR 状态，也不触发新的生命周期操作。 */
         if (ulTaskNotifyTake(pdTRUE, diagnostics_wait) == 0) {
+            app_memory_sample_clock();
+            const TickType_t now = xTaskGetTickCount();
+            if (now - last_diagnostics < diagnostics_period) {
+                continue;
+            }
+            last_diagnostics = now;
+            app_memory_log_runtime();
             app_memory_log_heap("periodic");
             app_memory_log_current_task("periodic");
             continue;

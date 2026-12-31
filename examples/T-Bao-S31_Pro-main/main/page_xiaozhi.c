@@ -20,7 +20,7 @@
 #include "wifi_provisioning.h"
 
 LV_FONT_DECLARE(font_awesome_30_4);
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 static lv_obj_t *s_status = NULL;
@@ -199,7 +199,7 @@ esp_err_t page_xiaozhi_on_enter(void)
 
     s_detail = lv_label_create(card);
     lv_obj_set_width(s_detail, LV_HOR_RES - 64);
-    lv_obj_set_style_text_font(s_detail, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(s_detail, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(s_detail, lv_color_hex(0xA1B2C1), 0);
     lv_obj_align(s_detail, LV_ALIGN_TOP_LEFT, 14, 58);
     lv_label_set_long_mode(s_detail, LV_LABEL_LONG_WRAP);
@@ -232,7 +232,7 @@ esp_err_t page_xiaozhi_on_enter(void)
         lv_label_set_text(number, i == 0 ? "1" : "2");
         lv_obj_set_size(number, 24, 24);
         lv_obj_set_pos(number, 12, 9 + i * 42);
-        lv_obj_set_style_text_font(number, &font_puhui_16_4, 0);
+        lv_obj_set_style_text_font(number, &font_puhui_16_1, 0);
         lv_obj_set_style_text_color(number, lv_color_hex(0x8DC7FF), 0);
         lv_obj_set_style_text_align(number, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_bg_color(number, lv_color_hex(0x203246), 0);
@@ -246,7 +246,7 @@ esp_err_t page_xiaozhi_on_enter(void)
         lv_obj_set_height(step, 22);
         lv_label_set_long_mode(step, LV_LABEL_LONG_WRAP);
         lv_obj_set_pos(step, 46, 2 + i * 42);
-        lv_obj_set_style_text_font(step, &font_puhui_16_4, 0);
+        lv_obj_set_style_text_font(step, &font_puhui_16_1, 0);
         lv_obj_set_style_text_color(step, lv_color_hex(0xE6EEF5), 0);
 
         lv_obj_t *hint = lv_label_create(guide);
@@ -254,7 +254,7 @@ esp_err_t page_xiaozhi_on_enter(void)
         lv_obj_set_width(hint, LV_HOR_RES - 94);
         lv_obj_set_height(hint, 20);
         lv_obj_set_pos(hint, 46, 24 + i * 42);
-        lv_obj_set_style_text_font(hint, &font_puhui_16_4, 0);
+        lv_obj_set_style_text_font(hint, &font_puhui_16_1, 0);
         lv_obj_set_style_text_color(hint, lv_color_hex(0x8C9EAD), 0);
     }
 

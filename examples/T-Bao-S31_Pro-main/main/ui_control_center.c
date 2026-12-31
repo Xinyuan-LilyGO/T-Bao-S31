@@ -32,7 +32,7 @@
 static const char *TAG = "CTRL_CENTER";
 
 LV_FONT_DECLARE(font_puhui_20_4);
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_awesome_20_4);
 
 /* The 320x320 S31 display needs a little inset so the rounded panel does not
@@ -408,13 +408,13 @@ static lv_obj_t *build_control_tile(const char *icon, const char *title,
         lv_obj_center(icon_label);
     }
 
-    lv_obj_t *title_label = make_text_label(tile, title, &font_puhui_16_4, CC_TEXT);
+    lv_obj_t *title_label = make_text_label(tile, title, &font_puhui_16_1, CC_TEXT);
     if (kind == CC_TILE_WIFI) {
         s_wifi_tile_label = title_label;
         s_wifi_icon = icon_label;
     }
 
-    lv_obj_t *value_label = make_text_label(tile, "", &font_puhui_16_4, CC_MUTED);
+    lv_obj_t *value_label = make_text_label(tile, "", &font_puhui_16_1, CC_MUTED);
     if (value_label != NULL) {
         lv_obj_add_flag(value_label, LV_OBJ_FLAG_IGNORE_LAYOUT);
         lv_obj_set_width(value_label, CC_TILE_W - 28);
@@ -428,7 +428,7 @@ static lv_obj_t *build_control_tile(const char *icon, const char *title,
             lv_obj_align(value_label, LV_ALIGN_TOP_RIGHT, -1, 0);
         }
         s_battery_tile_status = make_text_label(tile, "检测中",
-                                                &font_puhui_16_4, CC_MUTED);
+                                                &font_puhui_16_1, CC_MUTED);
         if (s_battery_tile_status != NULL) {
             lv_obj_add_flag(s_battery_tile_status, LV_OBJ_FLAG_IGNORE_LAYOUT);
             lv_obj_set_width(s_battery_tile_status, 64);
@@ -543,7 +543,7 @@ static void build_adjust_view(void)
         lv_obj_set_pos(s_adjust_max_icon, (PANEL_W / 2) + 76, 244);
     }
     s_adjust_hint = make_text_label(s_adjust_view, "拖动调整",
-                                    &font_puhui_16_4, CC_DIM);
+                                    &font_puhui_16_1, CC_DIM);
     if (s_adjust_hint != NULL) {
         lv_obj_set_width(s_adjust_hint, 120);
         lv_obj_set_style_text_align(s_adjust_hint, LV_TEXT_ALIGN_CENTER, 0);
@@ -588,7 +588,7 @@ static void build_panel(void)
         lv_obj_set_pos(title, 70, 14);
     }
     lv_obj_t *subtitle = make_text_label(s_panel, "设备快捷控制",
-                                         &font_puhui_16_4, CC_DIM);
+                                         &font_puhui_16_1, CC_DIM);
     if (subtitle != NULL) {
         lv_obj_set_pos(subtitle, 70, 39);
     }
@@ -625,18 +625,18 @@ static void build_panel(void)
     lv_obj_set_style_border_width(s_wifi_status_dot, 0, 0);
     lv_obj_clear_flag(s_wifi_status_dot, LV_OBJ_FLAG_CLICKABLE);
     s_wifi_status = make_text_label(status_row, "WiFi 未连接",
-                                    &font_puhui_16_4, CC_MUTED);
+                                    &font_puhui_16_1, CC_MUTED);
     if (s_wifi_status != NULL) {
         lv_obj_set_style_pad_left(s_wifi_status, 6, 0);
     }
 
     lv_obj_t *swipe_hint = make_text_label(s_panel, "上滑收起",
-                                           &font_puhui_16_4, CC_DIM);
+                                           &font_puhui_16_1, CC_DIM);
     if (swipe_hint != NULL) {
         lv_obj_set_pos(swipe_hint, CC_CONTENT_PAD, CC_FOOT_Y);
     }
     lv_obj_t *status_hint = make_text_label(s_panel, "设备状态",
-                                            &font_puhui_16_4, CC_DIM);
+                                            &font_puhui_16_1, CC_DIM);
     if (status_hint != NULL) {
         lv_obj_set_width(status_hint, PANEL_W - (CC_CONTENT_PAD * 2));
         lv_obj_set_style_text_align(status_hint, LV_TEXT_ALIGN_RIGHT, 0);
@@ -776,7 +776,7 @@ static void cc_do_open(void *user_data)
     lv_anim_set_exec_cb(&anim, (lv_anim_exec_xcb_t)lv_obj_set_y);
     lv_anim_set_values(&anim, -PANEL_H, PANEL_OPEN_Y);
     lv_anim_set_time(&anim, 200);
-    lv_anim_set_path_cb(&anim, lv_anim_path_ease_in);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
     lv_anim_start(&anim);
 
     s_open = true;
@@ -808,7 +808,7 @@ void ui_control_center_open(void)
     if (!s_inited || s_open || s_pending_open) {
         return;
     }
-    if (ui_page_manager_current() == PAGE_GAME) app_petlink_stop();
+    if (ui_page_manager_current() == PAGE_GAME || app_keyboard_active()) app_petlink_stop();
     s_pending_open = true;
     s_saved_face = (ui_page_manager_current() == PAGE_FACE);
     /* The emote face and LVGL cannot flush the same panel simultaneously. */

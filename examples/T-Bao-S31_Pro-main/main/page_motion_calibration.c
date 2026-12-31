@@ -8,7 +8,7 @@
 #include "ui_page_manager.h"
 #include "ui_page_style.h"
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 #define CALIBRATION_REFRESH_MS 50U
@@ -66,7 +66,7 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
     lv_obj_set_height(label, height);
     lv_obj_set_pos(label, 16, y);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(label, lv_color_hex(0xD5D9E0), 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(label, text);
@@ -83,7 +83,7 @@ static lv_obj_t *make_button(lv_obj_t *parent, const char *text,
     lv_obj_set_size(button, width, height);
     ui_page_style_button(button, 0x234A63, 0x337CA5, 9);
     lv_obj_t *label = lv_label_create(button);
-    lv_obj_set_style_text_font(label, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(label, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(label, lv_color_white(), 0);
     lv_label_set_text(label, text);
     lv_obj_center(label);
@@ -106,7 +106,7 @@ static lv_obj_t *make_button_object(lv_obj_t *parent, const char *text,
     lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, NULL);
     lv_obj_t *label = lv_label_create(button);
     if (label != NULL) {
-        lv_obj_set_style_text_font(label, &font_puhui_16_4, 0);
+        lv_obj_set_style_text_font(label, &font_puhui_16_1, 0);
         lv_obj_set_style_text_color(label, lv_color_white(), 0);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_text(label, text);
@@ -630,7 +630,7 @@ static void build_content(void)
     lv_obj_set_width(status, LV_HOR_RES - 24);
     lv_obj_set_height(status, 26);
     lv_obj_set_pos(status, 12, 154);
-    lv_obj_set_style_text_font(status, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(status, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(status, lv_color_hex(0xD5D9E0), 0);
     lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(status, LV_LABEL_LONG_WRAP);

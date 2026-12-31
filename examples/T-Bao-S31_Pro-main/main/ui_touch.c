@@ -18,7 +18,9 @@
 static const char *TAG = "UI_TOUCH";
 
 #define TOUCH_POLL_MS   10
-#define TOUCH_RELEASE_DEBOUNCE_SAMPLES 12
+/* Four consecutive successful empty reads (~40 ms); I²C errors are
+ * never counted as releases. Keep the last valid point for sliders. */
+#define TOUCH_RELEASE_DEBOUNCE_SAMPLES 4
 #define TOUCH_STACK     2048
 #define TOUCH_PRIO      6
 
@@ -40,6 +42,7 @@ typedef struct {
     ui_gesture_t g;
     int x;
     int y;
+    uint32_t last_touch_ms;
 } gesture_msg_t;
 
 /* Per-contact tracking state. */
@@ -115,7 +118,7 @@ static void emit(ui_gesture_t g, int x, int y)
         }
         return;
     }
-    gesture_msg_t msg = { g, x, y };
+    gesture_msg_t msg = { g, x, y, (uint32_t)s_last_touch_ms };
     /* Best-effort enqueue; drop if the consumer is somehow behind. */
     xQueueSend(s_gesture_queue, &msg, 0);
 }
@@ -127,6 +130,7 @@ static void ui_touch_dispatch_task(void *arg)
     int64_t last_stack_sample_us = 0;
     while (1) {
         if (xQueueReceive(s_gesture_queue, &msg, portMAX_DELAY) == pdTRUE) {
+            app_memory_gesture_dispatch(msg.last_touch_ms);
             if (s_cb) {
                 s_cb(msg.g, msg.x, msg.y);
             }
@@ -205,6 +209,9 @@ static void touch_task(void *arg)
             s_last_y = coordinates.ui_y;
             s_cur_x = coordinates.lvgl_x;
             s_cur_y = coordinates.lvgl_y;
+            if (!s_down && s_input_enabled) {
+                app_memory_touch_contact(true);
+            }
             s_cur_pressed = true;
             s_last_touch_ms = now_ms();
             if (!s_down) {
@@ -225,6 +232,7 @@ static void touch_task(void *arg)
                 /* Require consecutive empty samples before releasing. */
                 s_down = false;
                 s_cur_pressed = false;
+                app_memory_touch_contact(false);
                 empty_samples = 0;
                 classify_release();
             }
@@ -301,6 +309,7 @@ void ui_touch_set_enabled(bool enabled)
     }
     s_input_enabled = enabled;
     if (!enabled) {
+        app_memory_touch_contact(false);
         s_down = false;
         s_cur_pressed = false;
     }

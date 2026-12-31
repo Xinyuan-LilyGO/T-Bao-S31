@@ -22,17 +22,18 @@
 #include "launcher_icons.h"
 #include "game_pet_companion.h"
 #include "game_glass_control.h"
+#include "game_keyboard_drive.h"
 #include "app_glass_ble.h"
 #include "CompanionTheme.h"
 
 #define BG lv_color_black()
 #define FG lv_color_white()
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 /* --- sub-game state ------------------------------------------------------ */
-typedef enum { SUB_LAUNCHER, SUB_2048, SUB_MUYU, SUB_COMPANION, SUB_GLASS, SUB_GLASS_BLE } sub_t;
+typedef enum { SUB_LAUNCHER, SUB_2048, SUB_MUYU, SUB_COMPANION, SUB_GLASS, SUB_GLASS_BLE, SUB_KEYBOARD } sub_t;
 static sub_t s_sub = SUB_LAUNCHER;
 static void sub_show(sub_t s);
 static void sub_launcher_cb(lv_event_t *e);
@@ -47,6 +48,7 @@ static lv_obj_t *s_muyu_hint = NULL;
 static lv_obj_t *s_muyu_fx = NULL;        /* "+1" float label */
 static lv_obj_t *s_muyu_img = NULL;       /* animated wooden-fish image */
 static int s_muyu_frame = 0;              /* current GIF frame index */
+static uint8_t *s_muyu_pixels = NULL;
 static lv_image_dsc_t s_muyu_dsc = {0};
 
 /* --- Glass IMU drive scene --- */
@@ -349,7 +351,19 @@ static void muyu_set_frame(int idx)
     s_muyu_dsc.header.w = GIF_MUYU_GIF_W;
     s_muyu_dsc.header.h = GIF_MUYU_GIF_H;
     s_muyu_dsc.data_size = GIF_MUYU_GIF_W * GIF_MUYU_GIF_H * 2;
-    s_muyu_dsc.data = (const uint8_t *)gif_muyu_gif_frames[idx];
+    if (s_muyu_pixels == NULL) {
+        s_muyu_pixels = heap_caps_malloc(s_muyu_dsc.data_size,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_muyu_pixels == NULL) {
+            s_muyu_pixels = heap_caps_malloc(s_muyu_dsc.data_size,
+                                             MALLOC_CAP_8BIT);
+        }
+    }
+    if (s_muyu_pixels == NULL ||
+        muyu_gif_load_frame(idx, s_muyu_pixels, s_muyu_dsc.data_size) != ESP_OK) {
+        return;
+    }
+    s_muyu_dsc.data = s_muyu_pixels;
     lv_image_set_src(s_muyu_img, &s_muyu_dsc);
 }
 
@@ -539,6 +553,11 @@ static void icon_companion_cb(lv_event_t *event)
     (void)event;
     sub_show(SUB_COMPANION);
 }
+static void icon_keyboard_cb(lv_event_t *event)
+{
+    (void)event;
+    sub_show(SUB_KEYBOARD);
+}
 static void icon_glass_cb(lv_event_t *event)
 {
     (void)event;
@@ -588,13 +607,15 @@ static void build_launcher(lv_obj_t *parent)
     lv_obj_set_style_pad_all(row, 0, 0);
 
     lv_obj_t *tile_2048 = make_icon_btn(row, "🔢", "2048", icon_2048_cb, 0xDDEBFF);
+    lv_obj_set_height(tile_2048, 48);
     lv_obj_set_pos(tile_2048, 0, 0);
     lv_obj_t *tile_muyu = make_icon_btn(row, "🪵", app_language_text("敲木鱼", "Wooden fish"), icon_muyu_cb, 0xFFF1D6);
+    lv_obj_set_height(tile_muyu, 48);
     lv_obj_set_pos(tile_muyu, 150, 0);
 
     lv_obj_t *companion = make_icon_btn(row, "o_o", app_language_text("芽伴同行", "Pet Ring"), icon_companion_cb, 0xFFF9E8);
     lv_obj_set_size(companion, 292, 58);
-    lv_obj_set_pos(companion, 0, 76);
+    lv_obj_set_pos(companion, 0, 54);
     ui_page_style_apple_button(companion, 0xFFF9E8, 0xF1E2B7, 20);
     lv_obj_set_style_text_color(lv_obj_get_child(companion, 0), lv_color_hex(0x5A8A5B), 0);
     lv_obj_set_style_text_color(lv_obj_get_child(companion, 1), lv_color_hex(0x363E43), 0);
@@ -604,22 +625,30 @@ static void build_launcher(lv_obj_t *parent)
     lv_obj_align(s_companion_card_status, LV_ALIGN_LEFT_MID, 52, 3);
     lv_label_set_text(s_companion_card_status, app_language_text("点击连接指环", "Connect your ring"));
     lv_obj_t *companion_hint = lv_label_create(companion);
-    lv_obj_set_style_text_font(companion_hint, &font_puhui_16_4, 0);
+    lv_obj_set_style_text_font(companion_hint, &font_puhui_16_1, 0);
     lv_obj_set_style_text_color(companion_hint, lv_color_hex(0x6E6E73), 0);
     lv_obj_align(companion_hint, LV_ALIGN_LEFT_MID, 52, 20);
     lv_label_set_text(companion_hint, app_language_text("请连接T-QT-C6以开始游戏", "Connect T-QT-C6 to start"));
 
     lv_obj_t *glass = make_icon_btn(row, "[o-o]", app_language_text("眼镜手势", "Glass Gesture"), icon_glass_cb, 0xE3F1F2);
-    lv_obj_set_size(glass, 292, 48);
-    lv_obj_set_pos(glass, 0, 142);
+    lv_obj_set_size(glass, 292, 40);
+    lv_obj_set_pos(glass, 0, 118);
     lv_obj_set_style_text_color(lv_obj_get_child(glass, 0), lv_color_hex(0x1C1C1E), 0);
     lv_obj_set_style_text_color(lv_obj_get_child(glass, 1), lv_color_hex(0x1C1C1E), 0);
 
     lv_obj_t *ble = make_icon_btn(row, "IMU", app_language_text("眼镜IMU驾驶", "Glasses IMU Drive"), icon_glass_ble_cb, 0xE9E2FF);
-    lv_obj_set_size(ble, 292, 48);
-    lv_obj_set_pos(ble, 0, 198);
+    lv_obj_set_size(ble, 292, 40);
+    lv_obj_set_pos(ble, 0, 164);
     lv_obj_set_style_text_color(lv_obj_get_child(ble, 0), lv_color_hex(0x1C1C1E), 0);
     lv_obj_set_style_text_color(lv_obj_get_child(ble, 1), lv_color_hex(0x1C1C1E), 0);
+
+    const bool running = game_keyboard_drive_background();
+    lv_obj_t *keyboard = make_icon_btn(row, "KB", running ?
+        app_language_text("键盘驾驶 · 后台运行", "Keyboard · Running") :
+        app_language_text("键盘驾驶", "Keyboard Drive"), icon_keyboard_cb, running ? 0xB7ECCE : 0xD6F5EB);
+    lv_obj_set_size(keyboard, 292, 40);
+    lv_obj_set_pos(keyboard, 0, 210);
+    lv_obj_set_style_text_color(lv_obj_get_child(keyboard, 0), lv_color_hex(0x1C1C1E), 0);
 }
 
 /* --- sub switching ------------------------------------------------------- */
@@ -633,6 +662,7 @@ static void sub_launcher_cb(lv_event_t *e)
 
 static void sub_show(sub_t s)
 {
+    if (s_sub == SUB_KEYBOARD) game_keyboard_drive_exit();
     if (s_sub == SUB_COMPANION) game_pet_companion_exit();
     if (s_sub == SUB_GLASS) game_glass_control_exit();
     if (s_sub == SUB_GLASS_BLE) {
@@ -645,6 +675,8 @@ static void sub_show(sub_t s)
     s_glass_ble_action = NULL;
     s_glass_ble_details = NULL;
     s_glass_ble_hint = NULL;
+    if (s == SUB_COMPANION || s == SUB_GLASS || s == SUB_GLASS_BLE)
+        game_keyboard_drive_shutdown();
     s_sub = s;
     lv_obj_t *root = esp_xiaozhi_chat_display_page_root();
     if (root == NULL) {
@@ -658,6 +690,8 @@ static void sub_show(sub_t s)
         build_launcher(root);
     } else if (s == SUB_2048) {
         build_2048(root);
+    } else if (s == SUB_KEYBOARD) {
+        game_keyboard_drive_build(root, sub_launcher_cb);
     } else if (s == SUB_GLASS) {
         game_glass_control_build(root, companion_back);
     } else if (s == SUB_GLASS_BLE) {
@@ -756,6 +790,7 @@ esp_err_t page_game_on_enter(void)
 
 esp_err_t page_game_on_exit(void)
 {
+    if (s_sub == SUB_KEYBOARD) game_keyboard_drive_exit();
     if (s_sub == SUB_COMPANION) game_pet_companion_exit();
     if (s_sub == SUB_GLASS) game_glass_control_exit();
     if (s_sub == SUB_GLASS_BLE) {
@@ -784,7 +819,10 @@ esp_err_t page_game_on_exit(void)
     s_muyu_fx = NULL;
     s_muyu_img = NULL;
     s_muyu_frame = 0;
-    /* The GIF frames live in flash; the dsc just points at them. */
+    if (s_muyu_pixels != NULL) {
+        heap_caps_free(s_muyu_pixels);
+        s_muyu_pixels = NULL;
+    }
     for (int i = 0; i < GRID_N; i++) {
         for (int j = 0; j < GRID_N; j++) {
             s_cells[i][j] = NULL;
@@ -795,7 +833,7 @@ esp_err_t page_game_on_exit(void)
 
 bool page_game_on_gesture(ui_gesture_t g)
 {
-    if (s_sub == SUB_COMPANION || s_sub == SUB_GLASS || s_sub == SUB_GLASS_BLE) {
+    if (s_sub == SUB_KEYBOARD || s_sub == SUB_COMPANION || s_sub == SUB_GLASS || s_sub == SUB_GLASS_BLE) {
         if (g == UI_GESTURE_SWIPE_RIGHT) companion_back();
         return g != UI_GESTURE_TAP;
     }
@@ -840,6 +878,7 @@ bool page_game_on_gesture(ui_gesture_t g)
 
 void page_game_on_tick(uint32_t ms)
 {
+    if (s_sub == SUB_KEYBOARD) game_keyboard_drive_tick(ms);
     if (s_sub == SUB_COMPANION) game_pet_companion_tick(ms);
     if (s_sub == SUB_GLASS) game_glass_control_tick(ms);
     if (s_sub == SUB_GLASS_BLE) {

@@ -17,8 +17,8 @@
 #include "freertos/idf_additions.h"
 
 namespace {
-petlink::Endpoint* endpoint=nullptr; // 大型对象本体放在 PSRAM。
-TaskHandle_t worker=nullptr;
+using petlink::Profile;
+bool workerLive=false; // 与 desiredOpen 的启动/退出交接由 viewMux 保护。
 uint32_t commands=0;
 uint8_t requestedEvent=0;
 bool blocked=true,opened=false,desiredOpen=false,gated=false;
@@ -26,15 +26,17 @@ esp_err_t initError=ESP_OK;
 int16_t cachedBattery=-1;
 bool cachedProtection=false;
 uint32_t lastBattery=0;
-bool desiredGlass=false,glassMode=false,glassAllowed=false;
+Profile desiredProfile=Profile::Ring;
+bool glassMode=false,keyboardMode=false,glassAllowed=false;
 bool spinning=false;
 uint32_t spinStarted=0;
 portMUX_TYPE viewMux=portMUX_INITIALIZER_UNLOCKED;
-petlink::Snapshot ringView,glassView;
+petlink::Snapshot ringView,glassView,keyboardView;
 app_glasslink_state_t glassExtra{};
 void request(uint32_t mask) { __atomic_fetch_or(&commands,mask,__ATOMIC_RELEASE); }
 bool arm() {
-    if(!opened || (glassMode && !__atomic_load_n(&glassAllowed,__ATOMIC_ACQUIRE)) ||
+    if(!opened || !__atomic_load_n(&desiredOpen,__ATOMIC_ACQUIRE) ||
+        (glassMode && !__atomic_load_n(&glassAllowed,__ATOMIC_ACQUIRE)) ||
         (__atomic_load_n(&commands,__ATOMIC_ACQUIRE)&(2|16)) ||
         (glassMode ? motion_manager_glass_arm() : motion_manager_ring_arm())!=ESP_OK) return false;
     __atomic_store_n(&blocked,false,__ATOMIC_RELEASE);
@@ -43,12 +45,13 @@ bool arm() {
 void stop() {
     __atomic_store_n(&blocked,true,__ATOMIC_RELEASE);
     __atomic_store_n(&spinning,false,__ATOMIC_RELEASE);
+    // Keyboard and ring share the mutually exclusive handheld drive slot.
     motion_manager_ring_stop();
-    motion_manager_glass_stop();
+    if(__atomic_load_n(&desiredProfile,__ATOMIC_ACQUIRE)==Profile::Glass) motion_manager_glass_stop();
 }
 bool control(int16_t linear,int16_t angular) {
     if(__atomic_load_n(&blocked,__ATOMIC_ACQUIRE) || !opened) return false;
-    // ±1000 映射完整 ±1.0，不再设置联动专用速度上限、额外死区或差速限幅。
+    // 指环保留完整量程，键盘和眼镜分别限速。
     motion_request_t r{};
     r.linear=float(linear)*petlink::kRingLinearScale;
     r.angular=float(angular)*petlink::kRingAngularScale;
@@ -60,6 +63,14 @@ bool control(int16_t linear,int16_t angular) {
         r.linear=fmaxf(-0.35f,fminf(0.35f,r.linear));
         r.angular=fmaxf(-0.35f,fminf(0.35f,r.angular));
         if(__atomic_load_n(&spinning,__ATOMIC_ACQUIRE)) return false;
+    }
+    if(keyboardMode) {
+        r.linear=fmaxf(-0.55f,fminf(0.55f,r.linear));
+        // KEY2 为正角速度。保留右转与直行的响应，只减小左转差速和起步冲击。
+        // 手持遥控的起转补偿为 40%，原地左转 0.20 对应目标 PWM 52%。
+        constexpr float leftLimit=0.20f;
+        r.angular=fmaxf(-0.45f,fminf(leftLimit,r.angular));
+        if(r.angular>0.0f) r.ramp_ms=360;
     }
     return motion_manager_submit(glassMode ? MOTION_SOURCE_GLASS : MOTION_SOURCE_RING,&r)==ESP_OK;
 }
@@ -75,7 +86,7 @@ petlink::CarInfo info() {
     return {cachedBattery,motion.available && gated && !cachedProtection && (!glassMode || __atomic_load_n(&glassAllowed,__ATOMIC_ACQUIRE)),motion.faulted || cachedProtection};
 }
 bool event(uint8_t value) {
-    if(!opened || value<1 || value>(glassMode ? 7 : 6) || (__atomic_load_n(&commands,__ATOMIC_ACQUIRE)&(2|16|32))) return false;
+    if(!opened || keyboardMode || value<1 || value>(glassMode ? 7 : 6) || (__atomic_load_n(&commands,__ATOMIC_ACQUIRE)&(2|16|32))) return false;
     if(glassMode) {
         if(value!=7 || !gated || cachedProtection ||
             !__atomic_load_n(&glassAllowed,__ATOMIC_ACQUIRE)) return false;
@@ -104,7 +115,8 @@ bool event(uint8_t value) {
     if(result!=ESP_OK) ESP_LOGW("PETLINK","head wave skipped: %s",esp_err_to_name(result));
     return true; // 屏幕招手不因实体舵机不可用而失去反馈。
 }
-void run(void*) {
+void run(void* context) {
+    petlink::Endpoint* endpoint=static_cast<petlink::Endpoint*>(context);
     bool initialized=false,closing=false;
     esp_err_t err=ESP_OK;
     uint32_t retryAt=0;
@@ -113,8 +125,10 @@ void run(void*) {
         const uint32_t now=uint32_t(esp_timer_get_time()/1000);
         const uint32_t cmd=__atomic_exchange_n(&commands,0,__ATOMIC_ACQ_REL);
         const bool wanted=__atomic_load_n(&desiredOpen,__ATOMIC_ACQUIRE);
-        const bool targetGlass=__atomic_load_n(&desiredGlass,__ATOMIC_ACQUIRE);
-        if((cmd&2) || (opened && (!wanted || glassMode!=targetGlass))) {
+        const Profile profile=__atomic_load_n(&desiredProfile,__ATOMIC_ACQUIRE);
+        const bool targetGlass=profile==Profile::Glass;
+        const bool switching=glassMode!=targetGlass || keyboardMode!=(profile==Profile::Keyboard);
+        if((cmd&2) || (opened && (!wanted || switching))) {
             stop();
             if(initialized) {
                 /* Close the ESP-NOW endpoint once, then poll only while its
@@ -125,8 +139,8 @@ void run(void*) {
                 closing=true;
             }
             opened=false;
-            motion_manager_ring_session(false);
-            motion_manager_glass_session(false);
+            if(glassMode) motion_manager_glass_session(false);
+            else motion_manager_ring_session(false);
             gated=false;
         }
         if(closing) {
@@ -136,21 +150,24 @@ void run(void*) {
                 wifi_petlink_leave();
             }
         }
-        if(wanted && !opened && !closing && int32_t(now-retryAt)>=0) {
+        // Do not deliver commands from the retiring page to the next profile.
+        if(wanted && !(cmd&2) && !opened && !closing && int32_t(now-retryAt)>=0) {
             err=wifi_prepare_petlink();
             petlink::Callbacks cb; cb.arm=arm; cb.control=control; cb.stop=stop; cb.info=info; cb.event=event;
-            const auto profile=targetGlass ? petlink::Profile::Glass : petlink::Profile::Ring;
             if(err==ESP_OK) {
                 if(!initialized) { err=endpoint->begin(true,cb,profile); initialized=err==ESP_OK; }
                 else err=endpoint->selectProfile(profile);
             }
-            if(err==ESP_OK) {
+            if(err==ESP_OK && __atomic_load_n(&desiredOpen,__ATOMIC_ACQUIRE) &&
+                profile==__atomic_load_n(&desiredProfile,__ATOMIC_ACQUIRE)) {
                 glassMode=targetGlass;
+                keyboardMode=profile==Profile::Keyboard;
                 app_face_follow_stop();
                 gated=(glassMode ? motion_manager_glass_session(true) : motion_manager_ring_session(true))==ESP_OK;
                 const esp_err_t radio=wifi_petlink_enter();
                 if(radio!=ESP_OK) {
-                    motion_manager_ring_session(false); motion_manager_glass_session(false);
+                    if(glassMode) motion_manager_glass_session(false);
+                    else motion_manager_ring_session(false);
                     gated=false; wifi_petlink_leave(); err=radio; retryAt=now+3000;
                 } else { opened=true; endpoint->open(); }
             }
@@ -167,9 +184,27 @@ void run(void*) {
             endpoint->poll();
         }
         if(!opened) {
-            /* The PetLink page owns the ESP-NOW session. Once it exits, do
-             * not call endpoint->poll() or keep the radio path active; leave
-             * only this lightweight worker parked for a later page entry. */
+            if(!closing && !wanted) {
+                // Finish the Goodbye window before removing Wi-Fi callbacks.
+                // A quick re-entry either reuses this worker or starts a new one
+                // after teardown, never two simultaneous ESP-NOW owners.
+                if(initialized) {
+                    endpoint->shutdownRadio();
+                    initialized=false;
+                }
+                portENTER_CRITICAL(&viewMux);
+                const bool retire=!__atomic_load_n(&desiredOpen,__ATOMIC_ACQUIRE);
+                if(retire) workerLive=false;
+                portEXIT_CRITICAL(&viewMux);
+                endpoint->~Endpoint();
+                if(retire) {
+                    heap_caps_free(endpoint);
+                    vTaskDeleteWithCaps(nullptr);
+                    return;
+                }
+                new(endpoint) petlink::Endpoint();
+                retryAt=0;
+            }
             vTaskDelayUntil(&wake,pdMS_TO_TICKS(50));
             continue;
         }
@@ -191,7 +226,8 @@ void run(void*) {
             glassExtra.spin_elapsed_ms=glassExtra.spinning ? spinNow-spinStarted : 0;
             glassExtra.spin_duration_ms=motion_behavior_spin_duration_ms();
             glassExtra.gesture=glassExtra.spinning ? 5 : snapshot.linear>0 ? 1 : snapshot.linear<0 ? 2 : snapshot.angular>0 ? 3 : snapshot.angular<0 ? 4 : 0;
-        } else ringView=snapshot;
+        } else if(keyboardMode) keyboardView=snapshot;
+        else ringView=snapshot;
         portEXIT_CRITICAL(&viewMux);
         static petlink::Phase lastPhase=petlink::Phase::Off;
         static petlink::StopReason lastReason=petlink::StopReason::None;
@@ -212,35 +248,53 @@ void run(void*) {
     }
 }
 }
-static esp_err_t open_link(bool glass) {
-    if(!worker) {
-        void* memory=heap_caps_calloc(1,sizeof(petlink::Endpoint),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        if(!memory) return ESP_ERR_NO_MEM;
-        endpoint=new(memory) petlink::Endpoint();
-        // 此任务执行 NVS/Flash 路径，栈必须留在内部 RAM；队列和上下文优先 PSRAM。
-        if(xTaskCreatePinnedToCoreWithCaps(run,"petlink",6144,nullptr,4,&worker,
-                tskNO_AFFINITY,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)!=pdPASS) {
-            endpoint->~Endpoint(); heap_caps_free(memory); endpoint=nullptr; return ESP_ERR_NO_MEM;
-        }
-        ESP_LOGI("PETLINK","context=%u bytes PSRAM; stack=6144 internal; free=%u largest=%u",
-            unsigned(sizeof(petlink::Endpoint)),
-            unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)),
-            unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
-    }
-    __atomic_store_n(&desiredGlass,glass,__ATOMIC_RELEASE);
-    if(glass) __atomic_store_n(&glassAllowed,false,__ATOMIC_RELEASE);
+static esp_err_t open_link(Profile profile) {
+    portENTER_CRITICAL(&viewMux);
+    const bool launch=!workerLive;
+    workerLive=true;
+    if(profile==Profile::Keyboard) keyboardView={};
+    if(profile==Profile::Glass) __atomic_store_n(&glassAllowed,false,__ATOMIC_RELEASE);
+    __atomic_store_n(&initError,ESP_OK,__ATOMIC_RELEASE);
+    __atomic_store_n(&desiredProfile,profile,__ATOMIC_RELEASE);
     __atomic_store_n(&desiredOpen,true,__ATOMIC_RELEASE);
-    request(1); return ESP_OK;
+    portEXIT_CRITICAL(&viewMux);
+    if(!launch) return ESP_OK;
+
+    // 此任务执行 NVS/Flash 路径，栈必须留在内部 RAM；队列和上下文优先 PSRAM。
+    void* memory=heap_caps_calloc(1,sizeof(petlink::Endpoint),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(memory) {
+        auto* link=new(memory) petlink::Endpoint();
+        if(xTaskCreatePinnedToCoreWithCaps(run,"petlink",6144,link,4,nullptr,
+                tskNO_AFFINITY,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)==pdPASS) return ESP_OK;
+        link->~Endpoint();
+        heap_caps_free(memory);
+    }
+    portENTER_CRITICAL(&viewMux);
+    workerLive=false;
+    __atomic_store_n(&desiredOpen,false,__ATOMIC_RELEASE);
+    __atomic_store_n(&initError,ESP_ERR_NO_MEM,__ATOMIC_RELEASE);
+    portEXIT_CRITICAL(&viewMux);
+    return ESP_ERR_NO_MEM;
 }
-extern "C" esp_err_t app_petlink_open(void) { return open_link(false); }
+extern "C" esp_err_t app_petlink_open(void) { return open_link(Profile::Ring); }
+extern "C" esp_err_t app_keyboard_open(void) { return open_link(Profile::Keyboard); }
+extern "C" bool app_keyboard_active(void) {
+    return __atomic_load_n(&desiredOpen,__ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&desiredProfile,__ATOMIC_ACQUIRE)==Profile::Keyboard;
+}
 extern "C" void app_petlink_close(void) {
     __atomic_store_n(&desiredOpen,false,__ATOMIC_RELEASE);
-    __atomic_store_n(&requestedEvent,0,__ATOMIC_RELEASE); request(2); stop();
+    __atomic_store_n(&requestedEvent,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&commands,2,__ATOMIC_RELEASE);
+    stop();
+    // BLE may claim the motors in the same UI callback; don't wait for Goodbye.
+    if(__atomic_load_n(&desiredProfile,__ATOMIC_ACQUIRE)==Profile::Keyboard)
+        motion_manager_ring_session(false);
 }
 extern "C" void app_petlink_pair(void) { request(4); }
 extern "C" void app_petlink_confirm(void) { request(8); }
 extern "C" void app_petlink_stop(void) {
-    if(__atomic_load_n(&desiredGlass,__ATOMIC_ACQUIRE))
+    if(__atomic_load_n(&desiredProfile,__ATOMIC_ACQUIRE)==Profile::Glass)
         __atomic_store_n(&glassAllowed,false,__ATOMIC_RELEASE);
     __atomic_store_n(&requestedEvent,0,__ATOMIC_RELEASE); request(16); stop();
 }
@@ -250,12 +304,13 @@ extern "C" void app_petlink_forget(void) {
 extern "C" void app_petlink_event(uint8_t event) {
     if(event>=1 && event<=6) __atomic_store_n(&requestedEvent,event,__ATOMIC_RELEASE);
 }
-static void get_state(app_petlink_state_t* out,bool glass) {
+static void get_state(app_petlink_state_t* out,Profile profile) {
     if(!out) return;
     *out={}; out->battery=-1;
-    if(endpoint) {
+    {
         portENTER_CRITICAL(&viewMux);
-        const petlink::Snapshot s=glass ? glassView : ringView;
+        const petlink::Snapshot s=profile==Profile::Glass ? glassView :
+                                  profile==Profile::Keyboard ? keyboardView : ringView;
         portEXIT_CRITICAL(&viewMux);
         out->phase=uint8_t(s.phase); out->bound=s.bound; out->connected=s.connected;
         out->active=s.active; out->confirmed=s.confirmed; out->locked=s.locked; out->fault=s.fault;
@@ -274,14 +329,15 @@ static void get_state(app_petlink_state_t* out,bool glass) {
     if(error!=ESP_OK) { out->error=error; out->phase=7; out->fault=true; }
 }
 
-extern "C" void app_petlink_get_state(app_petlink_state_t* out) { get_state(out,false); }
-extern "C" esp_err_t app_glasslink_open(void) { return open_link(true); }
+extern "C" void app_petlink_get_state(app_petlink_state_t* out) { get_state(out,Profile::Ring); }
+extern "C" void app_keyboard_get_state(app_petlink_state_t* out) { get_state(out,Profile::Keyboard); }
+extern "C" esp_err_t app_glasslink_open(void) { return open_link(Profile::Glass); }
 extern "C" void app_glasslink_close(void) { app_glasslink_stop(); app_petlink_close(); }
 extern "C" void app_glasslink_pair(void) { app_petlink_pair(); }
 extern "C" void app_glasslink_confirm(void) { app_petlink_confirm(); }
 extern "C" void app_glasslink_enable(void) {
     // 页面必须显式允许；远端的新手势才可重新申请运动授权。
-    if(!__atomic_load_n(&desiredGlass,__ATOMIC_ACQUIRE) ||
+    if(__atomic_load_n(&desiredProfile,__ATOMIC_ACQUIRE)!=Profile::Glass ||
        !__atomic_load_n(&desiredOpen,__ATOMIC_ACQUIRE)) return;
     __atomic_store_n(&glassAllowed,true,__ATOMIC_RELEASE);
 }
@@ -293,5 +349,5 @@ extern "C" void app_glasslink_forget(void) { app_glasslink_stop(); app_petlink_f
 extern "C" void app_glasslink_get_state(app_glasslink_state_t* out) {
     if(!out) return;
     portENTER_CRITICAL(&viewMux); *out=glassExtra; portEXIT_CRITICAL(&viewMux);
-    get_state(&out->link,true);
+    get_state(&out->link,Profile::Glass);
 }

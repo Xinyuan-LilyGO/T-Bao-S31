@@ -22,7 +22,7 @@
 #include "ui_page_style.h"
 #include "launcher_icons.h"
 
-LV_FONT_DECLARE(font_puhui_16_4);
+LV_FONT_DECLARE(font_puhui_16_1);
 LV_FONT_DECLARE(font_puhui_20_4);
 
 #define MOTION_REFRESH_MS 100U
@@ -163,7 +163,7 @@ static lv_obj_t *create_button(lv_obj_t *root, const char *text,
 
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text(label, app_language_text(text, NULL));
-    set_label_style(label, &font_puhui_16_4, lv_color_white());
+    set_label_style(label, &font_puhui_16_1, lv_color_white());
     lv_obj_center(label);
     return button;
 }
@@ -334,20 +334,20 @@ esp_err_t page_motion_on_enter(void)
     ui_page_style_apple_panel(state_card);
 
     s_status_label = lv_label_create(root);
-    set_label_style(s_status_label, &font_puhui_16_4,
+    set_label_style(s_status_label, &font_puhui_16_1,
                     lv_color_hex(0xF4F7F8));
     lv_obj_set_width(s_status_label, LV_HOR_RES - 40);
     lv_obj_set_style_text_align(s_status_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, 57);
 
     s_pose_label = lv_label_create(root);
-    set_label_style(s_pose_label, &font_puhui_16_4,
+    set_label_style(s_pose_label, &font_puhui_16_1,
                     lv_color_hex(0xAEB4BC));
     lv_obj_set_width(s_pose_label, LV_HOR_RES - 40);
     lv_obj_align(s_pose_label, LV_ALIGN_TOP_MID, 0, 76);
 
     s_output_label = lv_label_create(root);
-    set_label_style(s_output_label, &font_puhui_16_4,
+    set_label_style(s_output_label, &font_puhui_16_1,
                     lv_color_hex(0xAEB4BC));
     lv_obj_set_width(s_output_label, LV_HOR_RES - 40);
     lv_obj_align(s_output_label, LV_ALIGN_TOP_MID, 0, 95);
@@ -374,7 +374,7 @@ esp_err_t page_motion_on_enter(void)
     s_nod_label = nod_button != NULL ? lv_obj_get_child(nod_button, 0) : NULL;
 
     s_servo_label = lv_label_create(root);
-    set_label_style(s_servo_label, &font_puhui_16_4,
+    set_label_style(s_servo_label, &font_puhui_16_1,
                     lv_color_hex(0xAEB4BC));
     lv_obj_set_width(s_servo_label, LV_HOR_RES - 90);
     lv_obj_align(s_servo_label, LV_ALIGN_TOP_MID, 0, 263);
@@ -399,7 +399,7 @@ esp_err_t page_motion_on_enter(void)
                         LV_EVENT_PRESS_LOST, NULL);
 
     s_notice_label = lv_label_create(root);
-    set_label_style(s_notice_label, &font_puhui_16_4,
+    set_label_style(s_notice_label, &font_puhui_16_1,
                     lv_color_hex(0xAEB4BC));
     lv_obj_set_width(s_notice_label, LV_HOR_RES - 20);
     lv_label_set_long_mode(s_notice_label, LV_LABEL_LONG_DOT);

@@ -133,8 +133,11 @@ static portMUX_TYPE s_incoming_event_lock = portMUX_INITIALIZER_UNLOCKED;
 #define ESP_XIAOZHI_WEBSOCKET_CONNECTED_BIT BIT0
 #define ESP_XIAOZHI_WEBSOCKET_FINISHED_BIT BIT1
 #define ESP_XIAOZHI_WEBSOCKET_CONNECT_TIMEOUT_MS 10000
+/* Keep socket writes bounded, but do not abort a healthy TLS write after the
+ * 150 ms audio-frame deadline. The underlying transport can briefly yield to
+ * Wi-Fi/TLS work on this board. */
 #define ESP_XIAOZHI_WEBSOCKET_TEXT_SEND_TIMEOUT_MS 2000U
-#define ESP_XIAOZHI_WEBSOCKET_BINARY_SEND_TIMEOUT_MS 150U
+#define ESP_XIAOZHI_WEBSOCKET_BINARY_SEND_TIMEOUT_MS 2000U
 #define ESP_XIAOZHI_WEBSOCKET_INCOMING_QUEUE_DEPTH 24U
 #define ESP_XIAOZHI_WEBSOCKET_INCOMING_EVENT_QUEUE_DEPTH 8U
 /* Each complete WebSocket message occupies one preallocated PSRAM slot. Two
@@ -1766,11 +1769,10 @@ static void esp_xiaozhi_websocket_notify_disconnected(
         xEventGroupClearBits(websocket->lifecycle_events,
                              ESP_XIAOZHI_WEBSOCKET_CONNECTED_BIT);
     }
-    if (websocket->disconnect_notified) {
+    if (__atomic_exchange_n(&websocket->disconnect_notified, true, __ATOMIC_ACQ_REL)) {
         return;
     }
 
-    websocket->disconnect_notified = true;
     (void)esp_xiaozhi_websocket_queue_event(
         websocket, ESP_XIAOZHI_WEBSOCKET_INCOMING_EVENT_DISCONNECTED, ESP_OK);
 }
@@ -1828,7 +1830,7 @@ static void esp_xiaozhi_websocket_event(void *handler_args, esp_event_base_t bas
         ESP_LOGD(TAG, "WEBSOCKET_EVENT_CONNECTED");
         websocket->websocket_connected = true;
         websocket->finished = false;
-        websocket->disconnect_notified = false;
+        __atomic_store_n(&websocket->disconnect_notified, false, __ATOMIC_RELEASE);
         if (websocket->lifecycle_events != NULL) {
             xEventGroupSetBits(websocket->lifecycle_events,
                                ESP_XIAOZHI_WEBSOCKET_CONNECTED_BIT);
@@ -1886,6 +1888,10 @@ static void esp_xiaozhi_websocket_event(void *handler_args, esp_event_base_t bas
 
     case WEBSOCKET_EVENT_ERROR:
         ESP_LOGE(TAG, "WEBSOCKET_EVENT_ERROR");
+        /* ERROR may arrive before DISCONNECTED. Gate the recorder immediately;
+         * notify_disconnected() is one-shot when the normal DISCONNECTED event
+         * follows. */
+        esp_xiaozhi_websocket_notify_disconnected(websocket);
         (void)esp_xiaozhi_websocket_queue_event(
             websocket, ESP_XIAOZHI_WEBSOCKET_INCOMING_EVENT_ERROR, ESP_FAIL);
         break;
@@ -1961,7 +1967,7 @@ esp_err_t esp_xiaozhi_websocket_init(esp_xiaozhi_websocket_handle_t *handle)
     }
 
     *handle = (esp_xiaozhi_websocket_handle_t)websocket;
-    websocket->disconnect_notified = true;
+    __atomic_store_n(&websocket->disconnect_notified, true, __ATOMIC_RELEASE);
 
     return ESP_OK;
 }
@@ -1991,7 +1997,7 @@ static void esp_xiaozhi_websocket_reset_session_state(
     websocket->websocket_connected = false;
     websocket->connection_started = false;
     websocket->finished = false;
-    websocket->disconnect_notified = true;
+    __atomic_store_n(&websocket->disconnect_notified, true, __ATOMIC_RELEASE);
     if (websocket->lifecycle_events != NULL) {
         xEventGroupClearBits(websocket->lifecycle_events,
                              ESP_XIAOZHI_WEBSOCKET_CONNECTED_BIT |
@@ -2054,8 +2060,7 @@ static esp_err_t esp_xiaozhi_websocket_lock_after_cleanup(
             return ESP_OK;
         }
         /* The incoming worker may be in an MCP callback while another task
-         * tears the session down.  transport_send_text() calls start() before
-         * sending, so waiting here would deadlock: this worker waits for the
+         * tears the session down. Waiting here would deadlock: this worker waits for the
          * cleanup owner while the owner waits for this worker to exit. */
         if (websocket->incoming_task == xTaskGetCurrentTaskHandle()) {
             xSemaphoreGive(websocket->lifecycle_mutex);
@@ -2163,11 +2168,18 @@ static esp_err_t esp_xiaozhi_websocket_send_failed(
         websocket->websocket_client != NULL &&
         esp_websocket_client_is_connected(websocket->websocket_client);
 
-    /* A negative/short write is a transport failure even when the IDF client
-     * still reports the socket as connected. Keeping that stale session alive
-     * lets the recorder continue producing frames until the audio queue fills,
-     * and prevents the next wake from creating a clean conversation. The app
-     * owns the retry/reconnect boundary, so invalidate this session now. */
+    /* A send can fail because the TX lock timed out while the underlying
+     * client is still connected. Audio frames are realtime and disposable, so
+     * preserve that session and let the application retry the next frame.
+     * A zero/short write or ERROR may already have damaged the stream. */
+    if (sent < 0 && client_connected && websocket->websocket_connected) {
+        ESP_LOGW(TAG,
+                 "Temporary %s send failure (%d/%u bytes, client_connected=1); "
+                 "keeping session",
+                 frame_type, sent, (unsigned)expected);
+        return ESP_ERR_TIMEOUT;
+    }
+
     esp_xiaozhi_websocket_notify_disconnected(websocket);
     ESP_LOGE(TAG,
              "Failed to send %s frame (%d/%u bytes, client_connected=%d); "
@@ -2385,7 +2397,7 @@ esp_err_t esp_xiaozhi_websocket_start(esp_xiaozhi_websocket_handle_t handle)
                              ESP_XIAOZHI_WEBSOCKET_FINISHED_BIT);
     websocket->websocket_connected = false;
     websocket->finished = false;
-    websocket->disconnect_notified = true;
+    __atomic_store_n(&websocket->disconnect_notified, true, __ATOMIC_RELEASE);
 
     /* esp_websocket_client_start() sets STOPPED_BIT when xTaskCreate fails.
      * Do not mark the wrapper as started until it returns successfully, or the

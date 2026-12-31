@@ -163,6 +163,13 @@ esp_err_t esp_xiaozhi_transport_stop(esp_xiaozhi_transport_handle_t handle)
     return ESP_OK;
 }
 
+esp_err_t esp_xiaozhi_transport_start_connection(esp_xiaozhi_transport_handle_t handle)
+{
+    esp_xiaozhi_transport_ctx_t *ctx = (esp_xiaozhi_transport_ctx_t *)handle;
+    ESP_RETURN_ON_FALSE(ctx && ctx->started, ESP_ERR_INVALID_STATE, TAG, "Transport not started");
+    return ctx->use_mqtt ? ESP_OK : esp_xiaozhi_websocket_start(ctx->websocket_handle);
+}
+
 esp_err_t esp_xiaozhi_transport_send_text(esp_xiaozhi_transport_handle_t handle, const char *text)
 {
     ESP_RETURN_ON_FALSE(handle, ESP_ERR_INVALID_ARG, TAG, "Invalid handle");
@@ -174,10 +181,7 @@ esp_err_t esp_xiaozhi_transport_send_text(esp_xiaozhi_transport_handle_t handle,
     if (ctx->use_mqtt) {
         return esp_xiaozhi_mqtt_send_text(ctx->mqtt_handle, text);
     } else {
-        esp_err_t ret = esp_xiaozhi_websocket_start(ctx->websocket_handle);
-        if (ret != ESP_OK) {
-            return ret;
-        }
+        /* Never resurrect a dead session for listen, goodbye or a late MCP reply. */
         return esp_xiaozhi_websocket_send_text(ctx->websocket_handle, text);
     }
 }
